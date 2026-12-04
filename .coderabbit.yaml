@@ -3,9 +3,10 @@
 # Drafts get no automatic review. Marking a draft ready does NOT start one:
 # when the PR is ready, comment "@coderabbitai review" once.
 # No automatic re-review on every push: after fixes, comment "@coderabbitai review" once.
+# Automatic reviews are off (Jeff, Dec 3, 2026, relayed by the Control Center; reason: free review quota ran out): comment "@coderabbitai review" once per PR, after the final push.
 # Only PRs into the default branch (main) are auto-reviewed; that is all this repo uses.
 reviews:
   auto_review:
-    enabled: true
+    enabled: false
     drafts: false
     auto_incremental_review: false

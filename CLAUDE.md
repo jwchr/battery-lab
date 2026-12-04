@@ -1,7 +1,7 @@
 # Battery Lab
 
 ## Shared rules
-Jeff's standing rules for every chat (permission, reviews, PR limits, keeping the chat small, compaction at 60% instead of handoffs, SSOT) live only in `~/.claude/CLAUDE.md`, which Claude Code loads automatically. Do not copy them here; change them there.
+Jeff's standing rules for every chat (permission, reviews, PR limits, keeping the chat small, compaction at 45% instead of handoffs, SSOT) live only in `~/.claude/CLAUDE.md`, which Claude Code loads automatically. Do not copy them here; change them there.
 This app's SSOT rows: W098, W099.
 
 ## Battery Lab specifics

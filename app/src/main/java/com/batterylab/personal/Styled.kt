@@ -98,15 +98,24 @@ abstract class StyledActivity : Activity() {
         contentDescription = "Version ${BuildConfig.BUILD_STAMP}"
     }
 
-    /** System bars plus any camera cutout, on every Android version the app supports. */
+    /**
+     * System bars, any camera cutout and the on-screen keyboard, on every Android version
+     * the app supports. The keyboard is included so a text box near the bottom can still
+     * scroll above it (the old systemWindowInset values included it too).
+     */
     private fun barInsets(insets: WindowInsets): android.graphics.Rect =
         if (Build.VERSION.SDK_INT >= 30) {
-            val i = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            val i = insets.getInsets(WindowInsets.Type.systemBars() or
+                WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
             android.graphics.Rect(i.left, i.top, i.right, i.bottom)
         } else {
+            val cut = insets.displayCutout
             @Suppress("DEPRECATION")
-            android.graphics.Rect(insets.systemWindowInsetLeft, insets.systemWindowInsetTop,
-                insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
+            android.graphics.Rect(
+                maxOf(insets.systemWindowInsetLeft, cut?.safeInsetLeft ?: 0),
+                maxOf(insets.systemWindowInsetTop, cut?.safeInsetTop ?: 0),
+                maxOf(insets.systemWindowInsetRight, cut?.safeInsetRight ?: 0),
+                maxOf(insets.systemWindowInsetBottom, cut?.safeInsetBottom ?: 0))
         }
 
     protected fun dp(value: Int): Int = (resources.displayMetrics.density * value).roundToInt()

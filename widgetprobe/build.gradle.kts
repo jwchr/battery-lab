@@ -14,7 +14,11 @@ android {
     }
     buildToolsVersion = "37.0.0"
 
+    buildFeatures { buildConfig = true }
+
     defaultConfig {
+        // Version stamp (see the root build.gradle.kts); \u00b7 keeps the generated Java ASCII.
+        buildConfigField("String", "BUILD_STAMP", "\"${(rootProject.extra["buildStamp"] as String).replace("\u00b7", "\\u00b7")}\"")
         applicationId = "com.batterylab.widgetprobe"
         minSdk = 31
         targetSdk = 37

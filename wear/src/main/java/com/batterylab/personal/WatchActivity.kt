@@ -50,6 +50,14 @@ class WatchActivity : Activity() {
                 }
             }
         }
+        // Version stamp (Jeff, Dec 5, 2026). The Watch screen is round, so a top-right corner would be
+        // cut off; it sits at the top of the centered column instead.
+        layout.addView(TextView(this).apply {
+            text = BuildConfig.BUILD_STAMP
+            textSize = 10f
+            setTextColor(Color.rgb(150, 160, 175))
+            gravity = Gravity.CENTER
+        })
         layout.addView(label)
         layout.addView(button)
         setContentView(layout)

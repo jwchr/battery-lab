@@ -66,7 +66,27 @@ class ProbeActivity : Activity() {
             setPadding(dp(16), dp(16), dp(16), dp(32))
             setBackgroundColor(Color.rgb(14, 24, 40))
         }
-        setContentView(ScrollView(this).apply { addView(root) })
+        // Version stamp fixed top right (Jeff, Dec 5, 2026), kept below the status bar.
+        val stamp = TextView(this).apply {
+            text = BuildConfig.BUILD_STAMP
+            textSize = 11f
+            setTextColor(Color.rgb(170, 180, 195))
+            setBackgroundColor(Color.rgb(14, 24, 40))
+            setPadding(dp(6), dp(2), dp(6), dp(2))
+        }
+        setContentView(FrameLayout(this).apply {
+            addView(ScrollView(this@ProbeActivity).apply { addView(root) })
+            addView(stamp, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, android.view.Gravity.TOP or android.view.Gravity.END))
+            setOnApplyWindowInsetsListener { _, insets ->
+                @Suppress("DEPRECATION")
+                stamp.layoutParams = (stamp.layoutParams as FrameLayout.LayoutParams).apply {
+                    topMargin = insets.systemWindowInsetTop + dp(4)
+                    marginEnd = insets.systemWindowInsetRight + dp(8)
+                }
+                insets
+            }
+        })
 
         root.addView(label("Battery Lab · Widget probe", 24f, true))
         root.addView(label("Hosts Samsung's Battery widget and records only the text it displays. " +

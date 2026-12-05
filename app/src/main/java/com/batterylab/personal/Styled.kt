@@ -18,9 +18,11 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.text.InputType
+import android.view.Gravity
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -50,6 +52,7 @@ abstract class StyledActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(36), dp(16), dp(28))
         }
+        val stamp = versionStamp()
         scroll = ScrollView(this).apply {
             isFillViewport = true
             // Fixed scenery behind scrolling cards.
@@ -63,13 +66,34 @@ abstract class StyledActivity : Activity() {
                 // Sides too: in landscape the navigation buttons (and camera cutout) sit left or right.
                 v.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, 0)
                 @Suppress("DEPRECATION")
-                body.setPadding(dp(16), dp(14), dp(16), insets.systemWindowInsetBottom + dp(28))
+                // Top padding leaves room for the version stamp, so it never covers the first card at rest.
+                body.setPadding(dp(16), dp(40), dp(16), insets.systemWindowInsetBottom + dp(28))
+                @Suppress("DEPRECATION")
+                stamp.layoutParams = (stamp.layoutParams as FrameLayout.LayoutParams).apply {
+                    topMargin = insets.systemWindowInsetTop + dp(8)
+                    marginEnd = insets.systemWindowInsetRight + dp(12)
+                }
                 insets
             }
         }
-        setContentView(scroll)
+        // The stamp sits over the scrolling cards, fixed top right, on every screen.
+        setContentView(FrameLayout(this).apply {
+            addView(scroll, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+            addView(stamp, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END))
+        })
         // After setContentView: the window's insets controller needs the decor view to exist.
         drawEdgeToEdge()
+    }
+
+    /** Build version and its Eastern build day and time (Jeff, Dec 5, 2026), on a small cream pill. */
+    private fun versionStamp() = TextView(this).apply {
+        text = BuildConfig.BUILD_STAMP
+        textSize = 11f
+        setTextColor(Palette.body)
+        background = rounded(Palette.card, 10, Palette.cardStroke)
+        setPadding(dp(8), dp(2), dp(8), dp(2))
+        contentDescription = "Version ${BuildConfig.BUILD_STAMP}"
     }
 
     protected fun dp(value: Int): Int = (resources.displayMetrics.density * value).roundToInt()

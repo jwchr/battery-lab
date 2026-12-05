@@ -16,6 +16,7 @@ import android.util.SizeF
 import android.util.TypedValue
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -63,27 +64,34 @@ class ProbeActivity : Activity() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(32))
+            setPadding(dp(16), dp(8), dp(16), dp(32))
             setBackgroundColor(Color.rgb(14, 24, 40))
         }
-        // Version stamp fixed top right (Jeff, Dec 5, 2026), kept below the status bar.
+        // Version stamp fixed top right (Jeff, Dec 5, 2026), in its own strip above the scrolling
+        // content, so it never covers the heading or a button at any font size.
         val stamp = TextView(this).apply {
             text = BuildConfig.BUILD_STAMP
             textSize = 11f
             setTextColor(Color.rgb(170, 180, 195))
-            setBackgroundColor(Color.rgb(14, 24, 40))
             setPadding(dp(6), dp(2), dp(6), dp(2))
         }
-        setContentView(FrameLayout(this).apply {
-            addView(ScrollView(this@ProbeActivity).apply { addView(root) })
-            addView(stamp, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT, android.view.Gravity.TOP or android.view.Gravity.END))
-            setOnApplyWindowInsetsListener { _, insets ->
-                @Suppress("DEPRECATION")
-                stamp.layoutParams = (stamp.layoutParams as FrameLayout.LayoutParams).apply {
-                    topMargin = insets.systemWindowInsetTop + dp(4)
-                    marginEnd = insets.systemWindowInsetRight + dp(8)
-                }
+        setContentView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.rgb(14, 24, 40))
+            addView(stamp, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                gravity = android.view.Gravity.END
+                topMargin = dp(4)
+                marginEnd = dp(8)
+                marginStart = dp(8)
+            })
+            addView(ScrollView(this@ProbeActivity).apply { addView(root) },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            // Edge to edge (target SDK 35+): keep everything clear of the status bar, navigation
+            // bar and camera cutout.
+            setOnApplyWindowInsetsListener { v, insets ->
+                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
                 insets
             }
         })

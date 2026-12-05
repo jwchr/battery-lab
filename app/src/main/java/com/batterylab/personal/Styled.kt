@@ -20,9 +20,9 @@ import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
+import android.view.WindowInsets
 import android.widget.Button
 import android.widget.EditText
-import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -55,33 +55,35 @@ abstract class StyledActivity : Activity() {
         val stamp = versionStamp()
         scroll = ScrollView(this).apply {
             isFillViewport = true
-            // Fixed scenery behind scrolling cards.
-            background = LandscapeDrawable(resources.displayMetrics.density)
             addView(body)
-            // Scenery runs behind the status bar, but cards are clipped below it so text never
-            // scrolls under the clock.
+            // Cards are clipped at the top of the scroll, below the stamp strip, so text never
+            // scrolls under the clock or the stamp.
             clipToPadding = true
+        }
+        // A strip with the version stamp, fixed top right on every screen, then the scrolling cards.
+        // The stamp has its own row, so it never covers a card or catches its taps, at any font size.
+        val page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            // Fixed scenery behind the stamp, the status bar and the scrolling cards.
+            background = LandscapeDrawable(resources.displayMetrics.density)
+            addView(stamp, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                gravity = Gravity.END
+                topMargin = dp(6)
+                // Lines up with the cards' right edge.
+                marginEnd = dp(16)
+                marginStart = dp(16)
+            })
+            addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
             setOnApplyWindowInsetsListener { v, insets ->
-                @Suppress("DEPRECATION")
-                // Sides too: in landscape the navigation buttons (and camera cutout) sit left or right.
-                v.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, 0)
-                @Suppress("DEPRECATION")
-                // Top padding leaves room for the version stamp, so it never covers the first card at rest.
-                body.setPadding(dp(16), dp(40), dp(16), insets.systemWindowInsetBottom + dp(28))
-                @Suppress("DEPRECATION")
-                stamp.layoutParams = (stamp.layoutParams as FrameLayout.LayoutParams).apply {
-                    topMargin = insets.systemWindowInsetTop + dp(8)
-                    marginEnd = insets.systemWindowInsetRight + dp(12)
-                }
+                val bars = barInsets(insets)
+                // Sides too: in landscape the navigation buttons and camera cutout sit left or right.
+                v.setPadding(bars.left, bars.top, bars.right, 0)
+                body.setPadding(dp(16), dp(10), dp(16), bars.bottom + dp(28))
                 insets
             }
         }
-        // The stamp sits over the scrolling cards, fixed top right, on every screen.
-        setContentView(FrameLayout(this).apply {
-            addView(scroll, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-            addView(stamp, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END))
-        })
+        setContentView(page)
         // After setContentView: the window's insets controller needs the decor view to exist.
         drawEdgeToEdge()
     }
@@ -95,6 +97,17 @@ abstract class StyledActivity : Activity() {
         setPadding(dp(8), dp(2), dp(8), dp(2))
         contentDescription = "Version ${BuildConfig.BUILD_STAMP}"
     }
+
+    /** System bars plus any camera cutout, on every Android version the app supports. */
+    private fun barInsets(insets: WindowInsets): android.graphics.Rect =
+        if (Build.VERSION.SDK_INT >= 30) {
+            val i = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            android.graphics.Rect(i.left, i.top, i.right, i.bottom)
+        } else {
+            @Suppress("DEPRECATION")
+            android.graphics.Rect(insets.systemWindowInsetLeft, insets.systemWindowInsetTop,
+                insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
+        }
 
     protected fun dp(value: Int): Int = (resources.displayMetrics.density * value).roundToInt()
 

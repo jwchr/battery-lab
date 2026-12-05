@@ -16,6 +16,7 @@ import android.util.SizeF
 import android.util.TypedValue
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -63,10 +64,37 @@ class ProbeActivity : Activity() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(32))
+            setPadding(dp(16), dp(8), dp(16), dp(32))
             setBackgroundColor(Color.rgb(14, 24, 40))
         }
-        setContentView(ScrollView(this).apply { addView(root) })
+        // Version stamp fixed top right (Jeff, Dec 5, 2026), in its own strip above the scrolling
+        // content, so it never covers the heading or a button at any font size.
+        val stamp = TextView(this).apply {
+            text = BuildConfig.BUILD_STAMP
+            textSize = 11f
+            setTextColor(Color.rgb(170, 180, 195))
+            setPadding(dp(6), dp(2), dp(6), dp(2))
+        }
+        setContentView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.rgb(14, 24, 40))
+            addView(stamp, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                gravity = android.view.Gravity.END
+                topMargin = dp(4)
+                marginEnd = dp(8)
+                marginStart = dp(8)
+            })
+            addView(ScrollView(this@ProbeActivity).apply { addView(root) },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            // Edge to edge (target SDK 35+): keep everything clear of the status bar, navigation
+            // bar and camera cutout.
+            setOnApplyWindowInsetsListener { v, insets ->
+                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                insets
+            }
+        })
 
         root.addView(label("Battery Lab · Widget probe", 24f, true))
         root.addView(label("Hosts Samsung's Battery widget and records only the text it displays. " +

@@ -375,7 +375,7 @@ class RfLabActivity : StyledActivity() {
         }
         body.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            if (guide.current > 0 || guide.subStep > 0) addView(guideLink("Back") { guideEvent(GuideSteps.Back(System.currentTimeMillis())) })
+            if (guide.current > 0 || guide.subStep > 0) addView(guideLink("Back") { if (!startPending()) guideEvent(GuideSteps.Back(System.currentTimeMillis())) })
             addView(guideLink("All steps") { openGuideSteps() })
             if (guide.current == 9) addView(guideLink("Later") { guideTap(GuideSteps.Action.Later) })
         })
@@ -389,6 +389,8 @@ class RfLabActivity : StyledActivity() {
     }
 
     private fun guideTap(action: GuideSteps.Action) {
+        // A start still waiting must not end up attached to a different guide step.
+        if (startPending()) return
         when (action) {
             is GuideSteps.Action.Start -> if (!rf.running && !stopRequested) {
                 scope = action.scope
@@ -678,6 +680,8 @@ class RfLabActivity : StyledActivity() {
             Background.onMain {
                 starting = false
                 if (!isDestroyed && generation == startGeneration && r != null) started(r)
+                // Left mid-start: the session began and onStop's stop ends it, so the next resume shows its result card.
+                else if (!isDestroyed && r is StartResult.Started) wasRunning = true
             }
         }
     }

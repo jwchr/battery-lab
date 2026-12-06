@@ -836,17 +836,21 @@ class MainActivity : StyledActivity() {
             // Leaving the screen cancels the read: keep a reading if one arrived, but don't toast,
             // log "Cancelled" as a Bluetooth failure, or render a destroyed page.
             // A rotation also destroys the page, so [failed] still runs to undo any setup.
-            if (isDestroyed) { reading?.let(::appendReading); failed(); return@RingReader }
+            if (isDestroyed) { reading?.let { appendReading(it) }; failed(); return@RingReader }
             if (reading != null) {
-                appendReading(reading)
-                ready(reading)
-                toast("Ring: ${reading.percent}%")
+                // [ready] runs only once the reading is saved, so a failed save never counts as a start.
+                appendReading(reading) { saved ->
+                    if (isDestroyed) { failed(); return@appendReading }
+                    if (saved) { ready(reading); toast("Ring: ${reading.percent}%") }
+                    else { toast("Couldn't save the Ring reading. Try again."); failed() }
+                    render()
+                }
             } else {
                 queueProbe(BatteryStore.RING_ID, error ?: "Unknown BLE error")
                 toast("Ring BLE failed: ${error ?: "Unknown"}. Manual entry is available.")
                 failed()
+                render()
             }
-            render()
         }.also { it.start() }
     }
 
@@ -862,17 +866,23 @@ class MainActivity : StyledActivity() {
                 if (pct == null || pct !in 0..100) { toast("Enter 0–100"); return@setPositiveButton }
                 val app = applicationContext
                 appendReading(Reading(PollScheduler.ringDeviceId(app), System.currentTimeMillis(), pct, null, "manual_widget",
-                    detail = ReadingDetail.clock(app, "manual")))
-                render()
+                    detail = ReadingDetail.clock(app, "manual"))) { saved ->
+                    if (isDestroyed) return@appendReading
+                    if (!saved) toast("Couldn't save that reading. Try again.")
+                    render()
+                }
             }.setNegativeButton("Cancel", null).show()
     }
 
-    private fun appendReading(reading: Reading) {
+    /** Saves off the main thread; [done] then runs on the main thread with whether the save worked. */
+    private fun appendReading(reading: Reading, done: (Boolean) -> Unit = {}) {
         val store = store
         Background.io.execute {
-            try { store.append(reading) } catch (e: Exception) {
+            val saved = try { store.append(reading); true } catch (e: Exception) {
                 android.util.Log.w("BatteryLabMain", "Reading save failed: ${e.javaClass.simpleName}")
+                false
             }
+            Background.onMain { done(saved) }
         }
     }
 
@@ -885,7 +895,8 @@ class MainActivity : StyledActivity() {
      * Prefers sources that do not wake the Ring: what the Samsung widget shows now, then a recent
      * manual entry, then BLE, which only the monitoring arm may use.
      */
-    private fun freshRingReading(mode: String, failed: () -> Unit = {}, next: (Reading) -> Unit) {
+    private fun freshRingReading(mode: String, failed: () -> Unit = {}, current: () -> Boolean = { true },
+                                 next: (Reading) -> Unit) {
         refreshWidget()
         val app = applicationContext
         val snapshot = widgetSnapshot
@@ -906,7 +917,8 @@ class MainActivity : StyledActivity() {
                 if (isDestroyed || isFinishing) { failed(); return@onMain }
                 when (choice) {
                     is ExperimentEndpoint.Choice.Use -> next(choice.reading)
-                    ExperimentEndpoint.Choice.ReadBle -> readRing(failed, next)
+                    // A start a newer one replaced must not wake the Ring.
+                    ExperimentEndpoint.Choice.ReadBle -> if (current()) readRing(failed, next) else failed()
                     is ExperimentEndpoint.Choice.Refuse -> { toast(choice.reason); failed() }
                 }
             }
@@ -943,7 +955,7 @@ class MainActivity : StyledActivity() {
                     PollScheduler.setRingEnabled(app, wasMonitoring)
                 }
             }
-        }) { reading ->
+        }, current = { synchronized(PollScheduler.experimentLock) { testStartingSinceMs == attempt } }) { reading ->
             // A restore can still add a running test while the reading is in flight. That test
             // doesn't change the monitoring setting, so put it back and start nothing.
             val started = synchronized(PollScheduler.experimentLock) {

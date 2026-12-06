@@ -132,6 +132,26 @@ class HomeRfThreadingTest {
         assertTrue(rf().substringAfter("companion object {").contains("private var startGeneration"))
     }
 
+    @Test fun ringReadingCountsOnlyAfterItIsSaved() {
+        val read = method(home(), "readRing")
+        val save = read.indexOf("appendReading(reading) { saved ->")
+        assertTrue("the reading must be saved before it is used", save >= 0)
+        assertTrue("ready must wait for the save", read.indexOf("ready(reading)") > save)
+        assertTrue("a failed save must undo the start", read.substringAfter("else { toast(\"Couldn't save").contains("failed()"))
+        assertTrue(method(home(), "appendReading").contains("Background.onMain { done(saved) }"))
+    }
+
+    @Test fun replacedStartDoesNotWakeTheRing() {
+        assertTrue(method(home(), "freshRingReading").contains("ReadBle -> if (current()) readRing(failed, next) else failed()"))
+        assertTrue(method(home(), "startTest").contains("current = { synchronized(PollScheduler.experimentLock) { testStartingSinceMs == attempt } }"))
+    }
+
+    @Test fun rfStartKeepsItsResultCardAndGuideStep() {
+        assertTrue(method(rf(), "queueStart").contains("else if (!isDestroyed && r is StartResult.Started) wasRunning = true"))
+        assertTrue(method(rf(), "guideTap").substringBefore("when (action)").contains("if (startPending()) return"))
+        assertTrue(rf().contains("guideLink(\"Back\") { if (!startPending()) guideEvent(GuideSteps.Back("))
+    }
+
     @Test fun lateSessionListKeepsTheUsersScroll() {
         val sessions = method(rf(), "renderSessions")
         assertTrue(sessions.contains("val keep = if (userScrolled) scroll.scrollY else oldScroll"))

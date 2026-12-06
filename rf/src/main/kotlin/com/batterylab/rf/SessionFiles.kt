@@ -274,6 +274,11 @@ class SessionWriter(val dir: File, initialProps: Map<String, String>, private va
         binOut.values.forEach { it.stream.flush() }
     }
 
+    /** Closes the files of a session that could not start. */
+    internal fun abort() {
+        (obsOut.values + binOut.values + eventsOut).forEach { try { it.stream.close() } catch (_: Exception) { } }
+    }
+
     private fun writeStreamsTable() {
         val sb = StringBuilder(Csv.line(Columns.STREAMS))
         for (st in streams.values) {

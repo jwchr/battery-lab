@@ -84,6 +84,8 @@ class RfLabActivity : StyledActivity() {
     private var pendingExportId: String? = null
     private var wasRunning = false
     private var stopRequested = false
+    // The last ended session this screen has seen, so one that ended unseen still gets its result card.
+    private var seenEndedId: String? = null
     private lateinit var guidePrefs: android.content.SharedPreferences
     private var guide = GuideSteps.State()
     private var showAllRfLab = false
@@ -128,6 +130,7 @@ class RfLabActivity : StyledActivity() {
         super.onCreate(savedInstanceState)
         rf = RfRuntime.controller(this)
         wasRunning = rf.running
+        seenEndedId = rf.lastEndedId
         guidePrefs = getSharedPreferences("rf_guide", MODE_PRIVATE)
         guide = GuideSteps.load(guidePrefs.all.mapNotNull { (key, value) ->
             (value as? Long)?.let { key to it }
@@ -184,7 +187,7 @@ class RfLabActivity : StyledActivity() {
         super.onResume()
         // A session that ended while the screen was paused still gets its result card.
         val running = rf.running
-        if ((wasRunning || stopRequested) && !running) { stopRequested = false; resultId = rf.lastEndedId; result = null; lastSessions = null }
+        showEndedResult(running)
         wasRunning = running
         observeGuideSession()
         refreshGuideHistory()
@@ -235,9 +238,20 @@ class RfLabActivity : StyledActivity() {
         fillGuideSession()
         if (running) fillLive()
         if (!wasRunning && running) render()
-        if ((wasRunning || stopRequested) && !running) { stopRequested = false; resultId = rf.lastEndedId; result = null; lastSessions = null; render() }
+        if (showEndedResult(running)) render()
         if (!running) RfRuntime.liveTable = null
         wasRunning = running
+    }
+
+    /**
+     * Selects the result card of a session that ended since this screen last looked, including one that
+     * started under a rotated-away screen and ended before this one saw it running.
+     */
+    private fun showEndedResult(running: Boolean): Boolean {
+        val ended = rf.lastEndedId
+        if (running || !(wasRunning || stopRequested || ended != seenEndedId)) return false
+        stopRequested = false; seenEndedId = ended; resultId = ended; result = null; lastSessions = null
+        return true
     }
 
     private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()

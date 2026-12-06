@@ -104,8 +104,9 @@ class HomeRfThreadingTest {
         assertTrue(method(rf(), "renderSessions").contains("lastSessions = snapshot?.let { it to showAll }"))
         assertTrue(method(rf(), "started").contains("lastSessions = null"))
         assertTrue(rf().substringAfter("IMPORT_ZIP").contains("lastSessions = null"))
-        // Both places that notice a session ended.
-        assertEquals(2, Regex("resultId = rf.lastEndedId; result = null; lastSessions = null").findAll(rf()).count())
+        // Both places that notice a session ended (onResume and onTick) go through showEndedResult.
+        assertTrue(method(rf(), "showEndedResult").contains("resultId = ended; result = null; lastSessions = null"))
+        assertEquals(2, Regex("showEndedResult\\(running\\)").findAll(rf()).count())
         // A delete clears it at the tap and again when it finishes, since a list read queued
         // before the tap can refill it while the delete runs.
         for (name in listOf("deleteSession", "confirmDeleteAll")) {
@@ -150,6 +151,15 @@ class HomeRfThreadingTest {
         assertTrue(method(rf(), "queueStart").contains("else if (!isDestroyed && r is StartResult.Started) wasRunning = true"))
         assertTrue(method(rf(), "guideTap").substringBefore("when (action)").contains("if (startPending()) return"))
         assertTrue(rf().contains("guideLink(\"Back\") { if (!startPending()) guideEvent(GuideSteps.Back("))
+    }
+
+    @Test fun sessionEndedUnseenStillGetsItsResultCard() {
+        val show = method(rf(), "showEndedResult")
+        assertTrue(show.contains("wasRunning || stopRequested || ended != seenEndedId"))
+        assertTrue(show.contains("seenEndedId = ended; resultId = ended"))
+        assertTrue(rf().substringAfter("override fun onCreate(").substringBefore("setUpPage()").contains("seenEndedId = rf.lastEndedId"))
+        assertTrue(rf().substringAfter("override fun onResume()").substringBefore("override fun onPause()").contains("showEndedResult(running)"))
+        assertTrue(method(rf(), "onTick").contains("if (showEndedResult(running)) render()"))
     }
 
     @Test fun lateSessionListKeepsTheUsersScroll() {

@@ -162,6 +162,19 @@ class HomeRfThreadingTest {
         assertTrue(method(rf(), "onTick").contains("if (showEndedResult(running)) render()"))
     }
 
+    @Test fun guideResetWaitsForAPendingStart() {
+        val open = method(rf(), "openGuideSteps")
+        assertTrue("starting the guide must wait", open.indexOf("if (startPending()) return") in 0 until open.indexOf("guide = GuideSteps.start"))
+        val reset = open.substringAfter(".setPositiveButton(\"Reset\")")
+        assertTrue("reset must wait", reset.indexOf("if (startPending()) return@setPositiveButton") in 0 until reset.indexOf("guide = GuideSteps.start"))
+    }
+
+    @Test fun ringReadingSkipsAFinishingScreen() {
+        val read = method(home(), "readRing")
+        assertTrue(read.contains("if (isDestroyed || isFinishing) { reading?.let { appendReading(it) }; failed(); return@RingReader }"))
+        assertTrue(read.contains("if (isDestroyed || isFinishing) { failed(); return@appendReading }"))
+    }
+
     @Test fun lateSessionListKeepsTheUsersScroll() {
         val sessions = method(rf(), "renderSessions")
         assertTrue(sessions.contains("val keep = if (userScrolled) scroll.scrollY else oldScroll"))

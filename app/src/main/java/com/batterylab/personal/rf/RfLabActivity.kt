@@ -482,6 +482,8 @@ class RfLabActivity : StyledActivity() {
 
     private fun openGuideSteps() {
         if (!guide.active) {
+            // A pending start owns the guide step it was started from; don't restart the guide under it.
+            if (startPending()) return
             if (Build.VERSION.SDK_INT < 31) {
                 AlertDialog.Builder(this).setTitle("Phone test guide")
                     .setMessage("The phone test guide needs Android 12 or newer, because My devices scanning needs it.")
@@ -510,6 +512,7 @@ class RfLabActivity : StyledActivity() {
                 guideDialog = AlertDialog.Builder(this).setTitle("Reset the phone test guide?")
                     .setMessage("Start again at step 1. Your sessions and battery history stay saved.")
                     .setPositiveButton("Reset") { _, _ ->
+                        if (startPending()) return@setPositiveButton
                         guide = GuideSteps.start(System.currentTimeMillis())
                         guideSessionId = null
                         if (rf.running) stopGuideSession()

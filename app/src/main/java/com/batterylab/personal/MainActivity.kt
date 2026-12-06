@@ -836,11 +836,11 @@ class MainActivity : StyledActivity() {
             // Leaving the screen cancels the read: keep a reading if one arrived, but don't toast,
             // log "Cancelled" as a Bluetooth failure, or render a destroyed page.
             // A rotation also destroys the page, so [failed] still runs to undo any setup.
-            if (isDestroyed) { reading?.let { appendReading(it) }; failed(); return@RingReader }
+            if (isDestroyed || isFinishing) { reading?.let { appendReading(it) }; failed(); return@RingReader }
             if (reading != null) {
                 // [ready] runs only once the reading is saved, so a failed save never counts as a start.
                 appendReading(reading) { saved ->
-                    if (isDestroyed) { failed(); return@appendReading }
+                    if (isDestroyed || isFinishing) { failed(); return@appendReading }
                     if (saved) { ready(reading); toast("Ring: ${reading.percent}%") }
                     else { toast("Couldn't save the Ring reading. Try again."); failed() }
                     render()

@@ -57,12 +57,6 @@ object DriveBackup {
     fun uri(context: Context): Uri? = PollScheduler.prefs(context).getString(KEY_URI, null)?.let(Uri::parse)
     fun lastBackupMs(context: Context): Long? = PollScheduler.prefs(context).getLong(KEY_LAST, 0L).takeIf { it > 0 }
 
-    fun enable(context: Context, uri: Uri) {
-        context.contentResolver.takePersistableUriPermission(uri,
-            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-        PollScheduler.prefs(context).edit().putString(KEY_URI, uri.toString()).remove(KEY_LAST).remove(KEY_TRY).remove(KEY_FAILS).apply()
-    }
-
     /** Turns backup off and releases the held grants, except [keep]. */
     fun disable(context: Context, keep: Uri? = null) {
         val held = listOfNotNull(uri(context), treeUri(context)).filter { it != keep }
@@ -133,7 +127,8 @@ object DriveBackup {
             check(lines >= 1) { "empty archive" }
             if (tree != null) writeToFolder(context, tree, staged, now)
             else {
-                val out = context.contentResolver.openOutputStream(uri, "wt") ?: error("provider returned no stream")
+                val resolver = context.contentResolver
+                val out = openTruncating { resolver.openOutputStream(uri, it) } ?: error("provider returned no stream")
                 out.use { o -> staged.inputStream().use { it.copyTo(o) } }
             }
             prefs.edit().putLong(KEY_LAST, now).remove(KEY_FAILS).apply()

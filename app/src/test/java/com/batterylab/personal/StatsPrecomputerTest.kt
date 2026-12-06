@@ -2,9 +2,36 @@ package com.batterylab.personal
 
 import org.junit.Assert.*
 import org.junit.Test
+import java.time.Instant
+import java.time.ZoneId
 import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
 
 class StatsPrecomputerTest {
+    @Test fun clockLookupsMatchCalendarAcrossDstAndHalfHourOffsets() {
+        val instants = listOf(
+            "2026-03-07T04:59:59.999Z", "2026-03-07T05:00:00Z",
+            "2026-03-07T18:29:59.999Z", "2026-03-07T18:30:00Z",
+            "2026-03-08T06:59:59.999Z", "2026-03-08T07:00:00Z",
+            "2026-03-08T18:29:59.999Z", "2026-03-08T18:30:00Z",
+            "2026-03-09T03:59:59.999Z", "2026-03-09T04:00:00Z",
+            "2026-11-01T05:59:59.999Z", "2026-11-01T06:00:00Z",
+        ).map(Instant::parse)
+        for (id in listOf("America/New_York", "Asia/Kolkata")) {
+            val zone = ZoneId.of(id)
+            val calendar = Calendar.getInstance(TimeZone.getTimeZone(id), Locale.US)
+            for (instant in instants) {
+                val ms = instant.toEpochMilli()
+                calendar.timeInMillis = ms
+                val day = calendar.get(Calendar.DAY_OF_WEEK)
+                assertEquals("$id $instant", calendar.get(Calendar.HOUR_OF_DAY), StatsPrecomputer.hourOf(ms, zone))
+                assertEquals("$id $instant", day == Calendar.SATURDAY || day == Calendar.SUNDAY,
+                    StatsPrecomputer.isWeekend(ms, zone))
+            }
+        }
+    }
+
     private val hour = 3_600_000L
     private val day = 24 * hour
     private val start = 1_700_000_000_000L

@@ -1,5 +1,8 @@
 package com.batterylab.personal
 
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import kotlin.math.abs
 
 data class CapacityProxySummary(
@@ -46,7 +49,7 @@ object CapacityProxy {
         estimate.spreadMah?.let { append(" Spread ±${formatMah(it / 2)} mAh.") }
     }
 
-    fun summarize(readings: List<Reading>, nowMs: Long): CapacityProxySummary {
+    fun summarize(readings: List<Reading>, nowMs: Long, zone: ZoneId = ZoneId.systemDefault()): CapacityProxySummary {
         val windowMs = 30 * 86_400_000L
         val startMs = nowMs - windowMs
         val midpointMs = startMs + windowMs / 2
@@ -62,8 +65,9 @@ object CapacityProxy {
         // one observation, not 40 (Neon deep review, Nov 26, 2026, 1.P2e).
         // Whole days go to one half (the day holding the midpoint goes to the later half), so two
         // polls minutes apart across the midpoint are not two days (Neon and Flash review of #96).
-        val midDay = Math.floorDiv(midpointMs, DAY_MS)
-        val byDay = used.groupBy { Math.floorDiv(it.first.timeMs, DAY_MS) }
+        fun localDate(ms: Long): LocalDate = Instant.ofEpochMilli(ms).atZone(zone).toLocalDate()
+        val midDay = localDate(midpointMs)
+        val byDay = used.groupBy { localDate(it.first.timeMs) }
         val early = dailyMedians(byDay.filterKeys { it < midDay })
         val late = dailyMedians(byDay.filterKeys { it >= midDay })
         val earlyMah = BatteryMath.median(early)
@@ -98,10 +102,8 @@ object CapacityProxy {
     /** Changes of 3 percent or less are within the counter's usual drift with temperature and calibration. */
     internal const val MIN_CHANGE_FRACTION = 0.03
 
-    private const val DAY_MS = 86_400_000L
-
-    /** The median capacity of each calendar day (UTC) that has readings. */
-    private fun dailyMedians(days: Map<Long, List<Pair<Reading, Double>>>): List<Double> =
+    /** The median capacity of each local calendar day that has readings. */
+    private fun dailyMedians(days: Map<LocalDate, List<Pair<Reading, Double>>>): List<Double> =
         days.values.mapNotNull { day -> BatteryMath.median(day.map { it.second }) }
 
     /** Linearly interpolated quartiles, matching the other Stats spread calculations. */

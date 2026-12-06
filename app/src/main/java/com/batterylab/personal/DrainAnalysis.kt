@@ -197,17 +197,8 @@ object DrainAnalysis {
         } else null
         // Foreground services running while the screen was off, only within the analysed steps
         // (not charging time or before the readings start), with overlapping spans merged.
-        val stepIndex = SpanIndex(steps.map { Span(it.from, it.to) })
-        val screenOffServiceHours = services.mapValues { (_, spans) ->
-            mergeSpans(spans).sumOf { sp ->
-                val inWindow = stepIndex.overlap(sp.startMs, sp.endMs)
-                // Of the in-window time, keep the part with the screen off.
-                val onInWindow = steps.sumOf { st ->
-                    val from = max(sp.startMs, st.from); val to = min(sp.endMs, st.to)
-                    if (to > from) screen.overlap(from, to) else 0L
-                }
-                (inWindow - onInWindow).coerceAtLeast(0L)
-            } / HOUR
+        val screenOffServiceHours = if (services.isEmpty()) emptyMap() else {
+            screenOffServiceHours(steps.map { Span(it.from, it.to) }, screen, services)
         }
         val list = (share.keys + fgMs.keys + screenOffServiceHours.filterValues { it > 0 }.keys).distinct().map { app ->
             val fgHours = (fgMs[app] ?: 0L) / HOUR
@@ -220,6 +211,30 @@ object DrainAnalysis {
                 backgroundServiceHours = screenOffServiceHours[app] ?: 0.0)
         }.filter { it.percent > 0.0 || it.backgroundServiceHours > 0.0 }.sortedByDescending { it.percent }
         return DrainBreakdown(onMs / HOUR, offMs / HOUR, offRate, onRate, totalDrop, standby, list, usedCounter)
+    }
+
+    /** [steps] are positive, ordered, and non-overlapping: retained pairs of adjacent readings. */
+    internal fun screenOffServiceHours(steps: List<Span>, screen: SpanIndex,
+                                       services: Map<String, List<Span>>): Map<String, Double> {
+        val starts = LongArray(steps.size) { steps[it].startMs }
+        val ends = LongArray(steps.size) { steps[it].endMs }
+        return services.mapValues { (_, spans) ->
+            mergeSpans(spans).sumOf { sp ->
+                // A step ending at the service start does not overlap it.
+                val match = ends.binarySearch(sp.startMs)
+                var i = if (match >= 0) match + 1 else -match - 1
+                var inWindow = 0L
+                var onInWindow = 0L
+                while (i < starts.size && starts[i] < sp.endMs) {
+                    val from = max(sp.startMs, starts[i])
+                    val to = min(sp.endMs, ends[i])
+                    inWindow += to - from
+                    onInWindow += screen.overlap(from, to)
+                    i++
+                }
+                (inWindow.coerceAtLeast(0L) - onInWindow).coerceAtLeast(0L)
+            } / HOUR
+        }
     }
 }
 

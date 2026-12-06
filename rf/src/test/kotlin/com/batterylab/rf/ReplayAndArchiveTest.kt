@@ -37,6 +37,28 @@ class ReplayAndArchiveTest {
         return into.dir((r as ImportResult.Imported).id)
     }
 
+    @Test fun replayDurationRoundsUpAndClampsBeforeNarrowing() {
+        val max = SessionController.MAX_DURATION_S
+        val cases = listOf(
+            0L to 1, -5L to 1, 1L to 1, SEC to 1, SEC + 1 to 2,
+            max * SEC to max, (max + 5) * SEC to max,
+            ((1L shl 32) + 1) * SEC to max, Long.MAX_VALUE to max,
+        )
+        for ((lengthNs, expected) in cases) {
+            assertEquals("$lengthNs ns", expected, replayDurationS(lengthNs))
+        }
+    }
+
+    @Test fun aReplayRequestCapsAnExtremeRecordedDuration() {
+        val dir = newRoot()
+        try {
+            File(dir, FileNames.PROPERTIES).writeText("format=1\nstart_boot_ns=0\nend_boot_ns=${Long.MAX_VALUE}\n")
+            assertEquals(SessionController.MAX_DURATION_S, Replay.request(dir).durationS)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun simulatedWithTheSameSeedGivesIdenticalRows() {
         // Two independent runs on identical fake clocks.
         val (c1, s1) = controller(); val d1 = recordSimulated(c1, s1, seed = 42)

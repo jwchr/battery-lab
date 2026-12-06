@@ -155,7 +155,7 @@ class HomeRfThreadingTest {
 
     @Test fun sessionEndedUnseenStillGetsItsResultCard() {
         val show = method(rf(), "showEndedResult")
-        assertTrue(show.contains("wasRunning || stopRequested || ended != seenEndedId"))
+        assertTrue(show.contains("wasRunning || stopRequested || (ended != null && ended != seenEndedId)"))
         assertTrue(show.contains("seenEndedId = ended; resultId = ended"))
         assertTrue(rf().substringAfter("override fun onCreate(").substringBefore("setUpPage()").contains("else rf.lastEndedId"))
         assertTrue(rf().substringAfter("override fun onResume()").substringBefore("override fun onPause()").contains("showEndedResult(running)"))
@@ -206,5 +206,22 @@ class HomeRfThreadingTest {
         val src = rf()
         val onStop = src.substring(src.indexOf("override fun onStop()")).substringBefore("override fun onDestroy()")
         assertTrue(onStop.contains("++startGeneration\n            orphanRefusal = null"))
+    }
+
+    @Test
+    fun newStartDropsAKeptRefusal() {
+        assertTrue(method(rf(), "queueStart").contains("starting = true\n        // A new start replaces any refusal kept from a rotated-away screen, so it can't show over this one.\n        orphanRefusal = null"))
+    }
+
+    @Test
+    fun missingEndedIdAfterProcessDeathKeepsTheRestoredCard() {
+        assertTrue(method(rf(), "showEndedResult").contains("(ended != null && ended != seenEndedId)"))
+    }
+
+    @Test
+    fun phoneSlotRecognitionUsesThePercentSeenWithTheSnapshot() {
+        val src = source("com/batterylab/personal/SamsungWidgetSource.kt")
+        assertTrue(src.contains("phonePercent = PhoneBattery.percentNow(context))"))
+        assertTrue(method(src, "recognizePhoneSlot").contains("val android = snapshot.phonePercent ?: "))
     }
 }

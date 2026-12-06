@@ -253,7 +253,8 @@ class RfLabActivity : StyledActivity() {
      */
     private fun showEndedResult(running: Boolean): Boolean {
         val ended = rf.lastEndedId
-        if (running || !(wasRunning || stopRequested || ended != seenEndedId)) return false
+        // A new process starts with no lastEndedId; null is not a new end, so a restored result card stays.
+        if (running || !(wasRunning || stopRequested || (ended != null && ended != seenEndedId))) return false
         stopRequested = false; seenEndedId = ended; resultId = ended; result = null; lastSessions = null
         return true
     }
@@ -689,6 +690,8 @@ class RfLabActivity : StyledActivity() {
     private fun queueStart(start: (Int) -> StartResult?) {
         if (startPending()) return
         starting = true
+        // A new start replaces any refusal kept from a rotated-away screen, so it can't show over this one.
+        orphanRefusal = null
         val generation = startGeneration
         val tag = TAG
         Background.io.execute {

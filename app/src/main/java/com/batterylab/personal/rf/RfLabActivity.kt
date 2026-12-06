@@ -1121,10 +1121,12 @@ class RfLabActivity : StyledActivity() {
             pendingExportNames = false
             val dir = rf.store.dir(id)
             Background.io.execute {
-                val ok = try {
-                    openTruncating { resolver.openOutputStream(uri, it) }?.use { SessionArchive.export(dir, it, names) } != null
-                } catch (_: Exception) { false }
-                Background.onMain { toast(if (ok) "Session exported" else "Export failed") }
+                val error = try {
+                    val out = openTruncating { resolver.openOutputStream(uri, it) } ?: error("the app that holds the file didn't open it")
+                    out.use { SessionArchive.export(dir, it, names) }
+                    null
+                } catch (e: Exception) { e.message ?: e.javaClass.simpleName }
+                Background.onMain { toast(if (error == null) "Session exported" else "Export failed: $error") }
             }
         } else if (requestCode == IMPORT_ZIP) {
             val store = rf.store

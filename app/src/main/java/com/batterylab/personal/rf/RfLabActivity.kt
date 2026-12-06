@@ -130,7 +130,8 @@ class RfLabActivity : StyledActivity() {
         super.onCreate(savedInstanceState)
         rf = RfRuntime.controller(this)
         wasRunning = rf.running
-        seenEndedId = rf.lastEndedId
+        // Kept across a rotation, so a session that ends while the screen is rebuilt still gets its result card.
+        seenEndedId = if (savedInstanceState?.containsKey("seenEndedId") == true) savedInstanceState.getString("seenEndedId") else rf.lastEndedId
         guidePrefs = getSharedPreferences("rf_guide", MODE_PRIVATE)
         guide = GuideSteps.load(guidePrefs.all.mapNotNull { (key, value) ->
             (value as? Long)?.let { key to it }
@@ -169,6 +170,7 @@ class RfLabActivity : StyledActivity() {
         outState.putBoolean("exportNames", pendingExportNames)
         pendingExportId?.let { outState.putString("exportId", it) }
         resultId?.let { outState.putString("resultId", it) }
+        outState.putString("seenEndedId", seenEndedId)
         outState.putInt("guideOrientation", createdOrientation)
         rf.activeId?.let { outState.putString("guideSession", it) }
         outState.putBoolean("guideBluetoothOff", guide.bluetoothOff)

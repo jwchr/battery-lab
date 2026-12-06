@@ -157,9 +157,15 @@ class HomeRfThreadingTest {
         val show = method(rf(), "showEndedResult")
         assertTrue(show.contains("wasRunning || stopRequested || ended != seenEndedId"))
         assertTrue(show.contains("seenEndedId = ended; resultId = ended"))
-        assertTrue(rf().substringAfter("override fun onCreate(").substringBefore("setUpPage()").contains("seenEndedId = rf.lastEndedId"))
+        assertTrue(rf().substringAfter("override fun onCreate(").substringBefore("setUpPage()").contains("else rf.lastEndedId"))
         assertTrue(rf().substringAfter("override fun onResume()").substringBefore("override fun onPause()").contains("showEndedResult(running)"))
         assertTrue(method(rf(), "onTick").contains("if (showEndedResult(running)) render()"))
+    }
+
+    @Test fun seenEndedSessionSurvivesRotation() {
+        assertTrue(rf().substringAfter("override fun onSaveInstanceState(").contains("outState.putString(\"seenEndedId\", seenEndedId)"))
+        val create = rf().substringAfter("override fun onCreate(").substringBefore("setUpPage()")
+        assertTrue(create.contains("seenEndedId = if (savedInstanceState?.containsKey(\"seenEndedId\") == true) savedInstanceState.getString(\"seenEndedId\") else rf.lastEndedId"))
     }
 
     @Test fun guideResetWaitsForAPendingStart() {

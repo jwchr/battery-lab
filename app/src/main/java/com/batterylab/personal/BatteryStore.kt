@@ -641,7 +641,7 @@ class BatteryStore private constructor(context: Context) :
                     }).plus(contextBlanks).joinToString(",") + "\n")
             }
         }
-        for (e in experiments(5000).reversed()) {
+        for (e in experiments(Int.MAX_VALUE).reversed()) {
             val rate = BatteryMath.experimentDrain(e.startMs, e.endMs, e.startPct, e.endPct)
             out.write(listOf("experiment", csv(e.device), csv(e.mode), utc(e.startMs),
                 e.startPct.toString(), "", "", "", "", e.endMs?.let(::utc) ?: "",

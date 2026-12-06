@@ -1,6 +1,9 @@
 package com.batterylab.personal
 
-import java.util.Calendar
+import java.time.DayOfWeek.SATURDAY
+import java.time.DayOfWeek.SUNDAY
+import java.time.Instant
+import java.time.ZoneId
 
 internal sealed interface SectionResult<out T> {
     data class Ok<T>(val value: T) : SectionResult<T>
@@ -95,16 +98,21 @@ internal object StatsPrecomputer {
         is SectionResult.Failed -> throw cause
     }
 
+    fun hourOf(ms: Long, zone: ZoneId): Int = Instant.ofEpochMilli(ms).atZone(zone).hour
+
+    fun isWeekend(ms: Long, zone: ZoneId): Boolean =
+        Instant.ofEpochMilli(ms).atZone(zone).dayOfWeek.let { it == SATURDAY || it == SUNDAY }
+
     fun compute(raw: Raw, now: Long): Result {
+        val zone = ZoneId.systemDefault()
         val devices = raw.devices.toList()
         val data = raw.data.map { BatteryStats.fullHoldAsCharging(it) }
         val phone = data[0]
         val gaps = raw.gaps
         val day = 86_400_000L
-        val hourOf = { ms: Long -> Calendar.getInstance().apply { timeInMillis = ms }.get(Calendar.HOUR_OF_DAY) }
-        val isWeekend = { ms: Long -> Calendar.getInstance().apply { timeInMillis = ms }.get(Calendar.DAY_OF_WEEK)
-            .let { it == Calendar.SATURDAY || it == Calendar.SUNDAY } }
-        val health = SectionResult.capture { Health(HonestyAuditor.estimatePhoneCapacity(phone, gaps), CapacityProxy.summarize(phone, now)) }
+        val hourOf = { ms: Long -> hourOf(ms, zone) }
+        val isWeekend = { ms: Long -> isWeekend(ms, zone) }
+        val health = SectionResult.capture { Health(HonestyAuditor.estimatePhoneCapacity(phone, gaps), CapacityProxy.summarize(phone, now, zone)) }
         val stats = SectionResult.capture { data.map { BatteryStats.device(it, hourOf, gaps) } }
         val stretches = SectionResult.capture { data.map { BatteryMath.dischargeStretches(it.map(BatteryPoint::of), gaps = gaps) } }
         val charges = SectionResult.capture { data.map { ChargeCurves.observedCharges(it, gaps) } }

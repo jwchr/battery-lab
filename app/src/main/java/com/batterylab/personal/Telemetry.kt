@@ -18,6 +18,14 @@ object PhoneBattery {
         context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
             ?.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1)?.takeIf { it >= 0 }?.let { it > 0 }
 
+    /** Android's whole-percent level only, from the sticky broadcast; cheap enough for the main thread. */
+    fun percentNow(context: Context): Int? {
+        val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return null
+        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+        return if (level < 0 || scale <= 0) null else percentOf(level, scale)
+    }
+
     /** The phone's own battery right now, with its context. [trigger] says what asked for it. */
     fun read(context: Context, trigger: String): Reading? {
         val intent: Intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return null

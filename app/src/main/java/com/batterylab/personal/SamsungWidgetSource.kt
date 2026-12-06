@@ -32,7 +32,9 @@ data class WidgetSlot(
 )
 
 data class WidgetSnapshot(val timeMs: Long, val slots: List<WidgetSlot>,
-    val elapsedMs: Long = android.os.SystemClock.elapsedRealtime())
+    val elapsedMs: Long = android.os.SystemClock.elapsedRealtime(),
+    // Android's percent when the widget was read, so a later background save compares like with like.
+    val phonePercent: Int? = null)
 
 /**
  * Reads battery percentages that Samsung's own Battery widget already displays.
@@ -132,7 +134,7 @@ object SamsungWidgetSource {
                 View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
             view.layout(0, 0, w, h)
         }
-        return WidgetSnapshot(System.currentTimeMillis(), parse(view, includeIcons))
+        return WidgetSnapshot(System.currentTimeMillis(), parse(view, includeIcons), phonePercent = PhoneBattery.percentNow(context))
     }
 
     /** Stores labeled Ring/Watch slots as readings. Phone slots are never stored (Android is authoritative). */
@@ -205,7 +207,7 @@ object SamsungWidgetSource {
     private fun recognizePhoneSlot(context: Context, store: BatteryStore, snapshot: WidgetSnapshot) {
         val labels = snapshot.slots.map { labelFor(context, it.fingerprint) }
         if (LABEL_PHONE in labels(context).let { json -> json.keys().asSequence().map(json::optString).toSet() }) return
-        val android = PhoneBattery.read(context, "widget_check")?.percent ?: return
+        val android = snapshot.phonePercent ?: PhoneBattery.read(context, "widget_check")?.percent ?: return
         val candidates = snapshot.slots.filterIndexed { i, s -> labels[i] == null && s.fingerprint != null }
         val match = candidates.singleOrNull() ?: return
         if (kotlin.math.abs(match.percent - android) > 1) return
@@ -222,14 +224,6 @@ object SamsungWidgetSource {
                 else -> null
             }
         }.toSet()
-
-    /** Snapshot + record; logs and swallows failures so callers (jobs) never crash. */
-    fun sample(context: Context, store: BatteryStore): List<Reading> = try {
-        snapshot(context)?.let { record(context, store, it) }.orEmpty()
-    } catch (e: Exception) {
-        store.logProbe(SOURCE, "Widget read failed: ${e.javaClass.simpleName}: ${e.message}")
-        emptyList()
-    }
 
     fun labelFor(context: Context, fingerprint: String?): String? = match(context, fingerprint)?.first
 

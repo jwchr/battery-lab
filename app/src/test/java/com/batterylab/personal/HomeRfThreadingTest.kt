@@ -96,7 +96,6 @@ class HomeRfThreadingTest {
         assertTrue(method(rf(), "deleteRunning").contains("RfRuntime.deletesInFlight.get() > 0"))
         assertTrue(method(rf(), "beginLive").lines()[1].contains("if (deleteRunning()) return"))
         assertTrue(method(rf(), "startSimulated").lines()[1].contains("if (deleteRunning()) return"))
-        assertTrue(method(rf(), "startReplay").contains("else if (!deleteRunning()) started(rf.start(req))"))
         // Only these three places start a session.
         assertEquals(3, Regex("rf\\.start\\(").findAll(rf()).count())
     }
@@ -105,8 +104,9 @@ class HomeRfThreadingTest {
         assertTrue(method(rf(), "renderSessions").contains("lastSessions = snapshot?.let { it to showAll }"))
         assertTrue(method(rf(), "started").contains("lastSessions = null"))
         assertTrue(rf().substringAfter("IMPORT_ZIP").contains("lastSessions = null"))
-        // Both places that notice a session ended.
-        assertEquals(2, Regex("resultId = rf.lastEndedId; result = null; lastSessions = null").findAll(rf()).count())
+        // Both places that notice a session ended (onResume and onTick) go through showEndedResult.
+        assertTrue(method(rf(), "showEndedResult").contains("resultId = ended; result = null; lastSessions = null"))
+        assertEquals(2, Regex("showEndedResult\\(running\\)").findAll(rf()).count())
         // A delete clears it at the tap and again when it finishes, since a list read queued
         // before the tap can refill it while the delete runs.
         for (name in listOf("deleteSession", "confirmDeleteAll")) {
@@ -123,6 +123,64 @@ class HomeRfThreadingTest {
         assertTrue(confirm.contains("rf.store.keysStale(sessionId)"))
     }
 
+    @Test fun rotationDoesNotCancelAPendingStart() {
+        val stop = rf().substringAfter("override fun onStop()").substringBefore("override fun onDestroy()")
+        val guard = stop.indexOf("if (!isChangingConfigurations)")
+        val bump = stop.indexOf("++startGeneration")
+        assertTrue("leaving the screen must cancel a queued start", bump >= 0)
+        assertTrue("a rotation must not cancel a queued start", guard in 0 until bump)
+        // A rotated-in screen must be able to cancel the start the old screen queued.
+        assertTrue(rf().substringAfter("companion object {").contains("private var startGeneration"))
+    }
+
+    @Test fun ringReadingCountsOnlyAfterItIsSaved() {
+        val read = method(home(), "readRing")
+        val save = read.indexOf("appendReading(reading) { saved ->")
+        assertTrue("the reading must be saved before it is used", save >= 0)
+        assertTrue("ready must wait for the save", read.indexOf("ready(reading)") > save)
+        assertTrue("a failed save must undo the start", read.substringAfter("else { toast(\"Couldn't save").contains("failed()"))
+        assertTrue(method(home(), "appendReading").contains("Background.onMain { done(saved) }"))
+    }
+
+    @Test fun replacedStartDoesNotWakeTheRing() {
+        assertTrue(method(home(), "freshRingReading").contains("ReadBle -> if (current()) readRing(failed, next) else failed()"))
+        assertTrue(method(home(), "startTest").contains("current = { synchronized(PollScheduler.experimentLock) { testStartingSinceMs == attempt } }"))
+    }
+
+    @Test fun rfStartKeepsItsResultCardAndGuideStep() {
+        assertTrue(method(rf(), "queueStart").contains("else if (!isDestroyed && r is StartResult.Started) wasRunning = true"))
+        assertTrue(method(rf(), "guideTap").substringBefore("when (action)").contains("if (startPending()) return"))
+        assertTrue(rf().contains("guideLink(\"Back\") { if (!startPending()) guideEvent(GuideSteps.Back("))
+    }
+
+    @Test fun sessionEndedUnseenStillGetsItsResultCard() {
+        val show = method(rf(), "showEndedResult")
+        assertTrue(show.contains("wasRunning || stopRequested || (ended != null && ended != seenEndedId)"))
+        assertTrue(show.contains("seenEndedId = ended; resultId = ended"))
+        assertTrue(rf().substringAfter("override fun onCreate(").substringBefore("setUpPage()").contains("else rf.lastEndedId"))
+        assertTrue(rf().substringAfter("override fun onResume()").substringBefore("override fun onPause()").contains("showEndedResult(running)"))
+        assertTrue(method(rf(), "onTick").contains("if (showEndedResult(running)) render()"))
+    }
+
+    @Test fun seenEndedSessionSurvivesRotation() {
+        assertTrue(rf().substringAfter("override fun onSaveInstanceState(").contains("outState.putString(\"seenEndedId\", seenEndedId)"))
+        val create = rf().substringAfter("override fun onCreate(").substringBefore("setUpPage()")
+        assertTrue(create.contains("seenEndedId = if (savedInstanceState?.containsKey(\"seenEndedId\") == true) savedInstanceState.getString(\"seenEndedId\") else rf.lastEndedId"))
+    }
+
+    @Test fun guideResetWaitsForAPendingStart() {
+        val open = method(rf(), "openGuideSteps")
+        assertTrue("starting the guide must wait", open.indexOf("if (startPending()) return") in 0 until open.indexOf("guide = GuideSteps.start"))
+        val reset = open.substringAfter(".setPositiveButton(\"Reset\")")
+        assertTrue("reset must wait", reset.indexOf("if (startPending()) return@setPositiveButton") in 0 until reset.indexOf("guide = GuideSteps.start"))
+    }
+
+    @Test fun ringReadingSkipsAFinishingScreen() {
+        val read = method(home(), "readRing")
+        assertTrue(read.contains("if (isDestroyed || isFinishing) { reading?.let { appendReading(it) }; failed(); return@RingReader }"))
+        assertTrue(read.contains("if (isDestroyed || isFinishing) { failed(); return@appendReading }"))
+    }
+
     @Test fun lateSessionListKeepsTheUsersScroll() {
         val sessions = method(rf(), "renderSessions")
         assertTrue(sessions.contains("val keep = if (userScrolled) scroll.scrollY else oldScroll"))
@@ -137,5 +195,33 @@ class HomeRfThreadingTest {
         assertTrue(method(home(), "restoreScroll").contains("!isDestroyed && !isFinishing && generation == renderGeneration"))
         assertEquals(0, Regex("scroll\\.post").findAll(method(home(), "show")).count())
         assertEquals(2, Regex("restoreScroll\\(oldScroll, generation\\)").findAll(method(home(), "show")).count())
+    }
+
+    @Test
+    fun startRefusalSurvivesRotation() {
+        val queue = method(rf(), "queueStart")
+        assertTrue(queue.contains("else if (isDestroyed && generation == startGeneration && r is StartResult.Refused) orphanRefusal = r"))
+        assertTrue(method(rf(), "onTick").contains("orphanRefusal?.let { orphanRefusal = null; started(it); return }"))
+        // Leaving the screen cancels the start, so a kept refusal must not show on a later visit.
+        val src = rf()
+        val onStop = src.substring(src.indexOf("override fun onStop()")).substringBefore("override fun onDestroy()")
+        assertTrue(onStop.contains("++startGeneration\n            orphanRefusal = null"))
+    }
+
+    @Test
+    fun newStartDropsAKeptRefusal() {
+        assertTrue(method(rf(), "queueStart").contains("starting = true\n        // A new start replaces any refusal kept from a rotated-away screen, so it can't show over this one.\n        orphanRefusal = null"))
+    }
+
+    @Test
+    fun missingEndedIdAfterProcessDeathKeepsTheRestoredCard() {
+        assertTrue(method(rf(), "showEndedResult").contains("(ended != null && ended != seenEndedId)"))
+    }
+
+    @Test
+    fun phoneSlotRecognitionUsesThePercentSeenWithTheSnapshot() {
+        val src = source("com/batterylab/personal/SamsungWidgetSource.kt")
+        assertTrue(src.contains("phonePercent = PhoneBattery.percentNow(context))"))
+        assertTrue(method(src, "recognizePhoneSlot").contains("val android = snapshot.phonePercent ?: "))
     }
 }

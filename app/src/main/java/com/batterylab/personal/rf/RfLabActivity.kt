@@ -29,6 +29,7 @@ import com.batterylab.personal.MainActivity
 import com.batterylab.personal.Palette
 import com.batterylab.personal.PollScheduler
 import com.batterylab.personal.StyledActivity
+import com.batterylab.personal.openTruncating
 import com.batterylab.rf.BleScanHub
 import com.batterylab.rf.DeviceView
 import com.batterylab.rf.EmitterFile
@@ -1121,7 +1122,7 @@ class RfLabActivity : StyledActivity() {
             val dir = rf.store.dir(id)
             Background.io.execute {
                 val ok = try {
-                    resolver.openOutputStream(uri, "wt")?.use { SessionArchive.export(dir, it, names) } != null
+                    openTruncating { resolver.openOutputStream(uri, it) }?.use { SessionArchive.export(dir, it, names) } != null
                 } catch (_: Exception) { false }
                 Background.onMain { toast(if (ok) "Session exported" else "Export failed") }
             }

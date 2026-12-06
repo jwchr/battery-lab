@@ -641,7 +641,7 @@ class BatteryStore private constructor(context: Context) :
                     }).plus(contextBlanks).joinToString(",") + "\n")
             }
         }
-        for (e in experiments(5000).reversed()) {
+        for (e in experiments(Int.MAX_VALUE).reversed()) {
             val rate = BatteryMath.experimentDrain(e.startMs, e.endMs, e.startPct, e.endPct)
             out.write(listOf("experiment", csv(e.device), csv(e.mode), utc(e.startMs),
                 e.startPct.toString(), "", "", "", "", e.endMs?.let(::utc) ?: "",
@@ -673,7 +673,7 @@ class BatteryStore private constructor(context: Context) :
         val col = head.withIndex().associate { (i, n) -> n to i }
         require("kind" in col && "timestamp_utc" in col && "percentage" in col) { "Not a Battery Lab export" }
         val existing = ReadingImportDedupe()
-        val existingExp = experiments(100_000).associateBy { "${it.device}|${it.mode}|${it.startMs}" }.toMutableMap()
+        val existingExp = experiments(Int.MAX_VALUE).associateBy { "${it.device}|${it.mode}|${it.startMs}" }.toMutableMap()
         val existingJournal = journal(Int.MAX_VALUE).mapTo(HashSet(), ContextRows::journalKey)
         val existingForecasts = forecasts().mapTo(HashSet(), ContextRows::forecastKey)
         var added = 0; var addedExp = 0; var skippedRunning = 0; var skippedDamaged = 0

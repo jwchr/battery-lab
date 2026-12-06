@@ -236,7 +236,7 @@ class RangeExportActivity : StyledActivity() {
                 val result = try {
                     check(!cancelled)
                     staged.inputStream().use { input ->
-                        (context.contentResolver.openOutputStream(uri, "wt") ?: error("Output unavailable")).use { output ->
+                        (openTruncating { context.contentResolver.openOutputStream(uri, it) } ?: error("Output unavailable")).use { output ->
                             val buffer = ByteArray(8192)
                             while (true) {
                                 check(!cancelled)

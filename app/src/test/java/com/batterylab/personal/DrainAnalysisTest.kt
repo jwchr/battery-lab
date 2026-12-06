@@ -2,7 +2,9 @@ package com.batterylab.personal
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Random
 
 class DrainAnalysisTest {
     private val h = 3_600_000L
@@ -50,6 +52,67 @@ class DrainAnalysisTest {
         val d = DrainAnalysis.analyze(listOf(p(0.0, 100), p(1.0, 96), p(2.0, 96)), listOf(span(1.5, 2.0)), emptyMap(), h)
         assertEquals(4.0, d.screenOffRate!!, 1e-9)
         assertNull(d.screenOnRate)
+    }
+
+    @Test fun serviceHoursMergeSpansAndExcludeScreenTimeAndReadingGaps() {
+        val steps = listOf(span(0.0, 2.0), span(2.0, 3.0), span(5.0, 7.0))
+        val screen = SpanIndex(listOf(span(1.5, 2.5), span(3.0, 5.5), span(6.5, 7.0)))
+        val services = mapOf(
+            "service" to listOf(span(7.0, 8.0), span(1.0, 6.0), span(1.5, 7.0)),
+            "gap" to listOf(span(3.0, 5.0)),
+            "outside" to listOf(span(-1.0, 0.0), span(7.0, 8.0)),
+        )
+        // The merged service covers hours 1-3 and 5-7 of the steps. Two of those hours are screen-on.
+        assertEquals(mapOf("service" to 2.0, "gap" to 0.0, "outside" to 0.0),
+            DrainAnalysis.screenOffServiceHours(steps, screen, services))
+    }
+
+    @Test fun serviceHoursMatchFullStepScanAcrossRandomWindows() {
+        val random = Random(734295L)
+        fun randomSpans() = List(random.nextInt(28)) {
+            val start = (random.nextInt(350) - 25).toLong()
+            Span(start, start + random.nextInt(50) - 2)
+        }
+        repeat(400) { case ->
+            var end = 0L
+            val steps = List(random.nextInt(48)) {
+                val start = end + random.nextInt(9)
+                end = start + 1 + random.nextInt(9)
+                Span(start, end)
+            }
+            val screen = SpanIndex(DrainAnalysis.mergeSpans(randomSpans()))
+            val services = (0 until random.nextInt(6)).associate { "app$it" to randomSpans() }
+            val stepIndex = SpanIndex(steps)
+            val expected = services.mapValues { (_, spans) ->
+                DrainAnalysis.mergeSpans(spans).sumOf { sp ->
+                    val inWindow = stepIndex.overlap(sp.startMs, sp.endMs)
+                    val onInWindow = steps.sumOf { st ->
+                        val from = maxOf(sp.startMs, st.startMs)
+                        val to = minOf(sp.endMs, st.endMs)
+                        if (to > from) screen.overlap(from, to) else 0L
+                    }
+                    (inWindow - onInWindow).coerceAtLeast(0L)
+                } / 3_600_000.0
+            }
+            assertEquals("random case $case", expected, DrainAnalysis.screenOffServiceHours(steps, screen, services))
+        }
+    }
+
+    @Test fun serviceQueriesDoNotRescanTheReadingSteps() {
+        var stepReads = 0
+        val steps = object : AbstractList<Span>() {
+            override val size = 1_000
+            override fun get(index: Int): Span {
+                stepReads++
+                return Span(index * h, (index + 1) * h)
+            }
+        }
+        val services = (0 until 4).associate { app ->
+            "app$app" to List(20) { i -> Span((2 * i + app) * h, (2 * i + app + 1) * h) }
+        }
+        val result = DrainAnalysis.screenOffServiceHours(steps, SpanIndex(emptyList()), services)
+        assertEquals(services.mapValues { 20.0 }, result)
+        assertTrue("$stepReads reading step lookups for ${steps.size} steps", stepReads <= 3 * steps.size)
     }
 
     @Test fun gapLimitsGrowWithLongerIntervals() {

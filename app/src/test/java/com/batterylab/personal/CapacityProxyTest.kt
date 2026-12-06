@@ -2,6 +2,9 @@ package com.batterylab.personal
 
 import org.junit.Assert.*
 import org.junit.Test
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.ZoneOffset
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -157,7 +160,7 @@ class CapacityProxyTest {
             late.flatMapIndexed { d, mah -> List(perDay) { p -> reading(1L + d, mah).copy(timeMs = now - (1L + d) * day + p) } }
 
     @Test fun theDayHoldingTheMidpointCountsInOneHalfOnly() {
-        // Hourly polls over 7 calendar days with the midpoint at 14:00 on the fourth: that day goes
+        // Hourly polls over 7 UTC calendar days with the midpoint at 14:00 on the fourth: that day goes
         // to the later half, so the earlier half has 3 days, not 4.
         val at = now + 14 * 3_600_000L
         val mid = at - 15 * day
@@ -165,10 +168,48 @@ class CapacityProxyTest {
             val t = (25L - 3) * day + hr * 3_600_000L
             reading(0, if (t < mid) 5000 else 4000).copy(timeMs = t)
         }
-        assertEquals(Trend.NOT_ENOUGH, CapacityProxy.summarize(polls, at).trend)
+        assertEquals(Trend.NOT_ENOUGH, CapacityProxy.summarize(polls, at, ZoneOffset.UTC).trend)
         // One more earlier day gives each half 4 days, and the drop is named.
         val more = (0 until 24).map { hr -> reading(0, 5000).copy(timeMs = (25L - 4) * day + hr * 3_600_000L) }
-        assertEquals(Trend.LOWER, CapacityProxy.summarize(more + polls, at).trend)
+        assertEquals(Trend.LOWER, CapacityProxy.summarize(more + polls, at, ZoneOffset.UTC).trend)
+    }
+
+    private val newYork = ZoneId.of("America/New_York")
+    private fun newYorkTime(local: String) = LocalDateTime.parse(local).atZone(newYork).toInstant().toEpochMilli()
+    private fun newYorkReading(local: String, mah: Int) = reading(0, mah).copy(timeMs = newYorkTime(local))
+
+    private fun trendDaysInNewYork() =
+        (6..9).map { newYorkReading("2026-01-0${it}T12:00:00", 5000) } +
+            (17..18).map { newYorkReading("2026-01-${it}T12:00:00", 4000) }
+
+    @Test fun eveningPollsOnOneLocalDateCountOnce() {
+        val at = newYorkTime("2026-01-29T12:00:00")
+        val days = trendDaysInNewYork()
+        val lateEvening = listOf(newYorkReading("2026-01-19T21:00:00", 4000),
+            newYorkReading("2026-01-19T23:00:00", 4000))
+        assertEquals(Trend.NOT_ENOUGH, CapacityProxy.summarize(days + lateEvening, at, newYork).trend)
+
+        // UTC midnight is 7 pm in New York in January. Both readings are on the third local day.
+        val acrossUtcMidnight = listOf(newYorkReading("2026-01-19T18:59:00", 4000),
+            newYorkReading("2026-01-19T19:01:00", 4000))
+        assertEquals(Trend.NOT_ENOUGH, CapacityProxy.summarize(days + acrossUtcMidnight, at, newYork).trend)
+    }
+
+    @Test fun pollsAcrossLocalMidnightCountAsTwoDays() {
+        val at = newYorkTime("2026-01-29T12:00:00")
+        val acrossLocalMidnight = listOf(newYorkReading("2026-01-19T23:59:00", 4000),
+            newYorkReading("2026-01-20T00:01:00", 4000))
+        val result = CapacityProxy.summarize(trendDaysInNewYork() + acrossLocalMidnight, at, newYork)
+        assertEquals(Trend.LOWER, result.trend)
+    }
+
+    @Test fun theWholeLocalMidpointDateGoesToTheLaterHalf() {
+        val at = newYorkTime("2026-01-29T21:00:00")
+        val polls = listOf(newYorkReading("2026-01-14T18:00:00", 5000),
+            newYorkReading("2026-01-14T22:00:00", 4000))
+        val result = CapacityProxy.summarize(polls, at, newYork)
+        assertNull(result.earlyMah)
+        assertEquals(4500.0, result.lateMah!!, 1e-9)
     }
 
     @Test fun threeDaysInAHalfCannotEstablishTrend() {

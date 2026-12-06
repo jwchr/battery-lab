@@ -343,49 +343,83 @@ class BatteryStore private constructor(context: Context) :
         val output = mutableListOf<Reading>()
         readableDatabase.query("readings", null, where, args, null, null,
             "time_ms DESC, id DESC", limit).use { c ->
-            while (c.moveToNext()) output.add(readingAt(c))
+            val columns = ReadingColumns(c)
+            while (c.moveToNext()) output.add(readingAt(c, columns))
         }
         return output.reversed()
     }
 
-    private fun readingAt(c: Cursor): Reading {
-        fun int(name: String): Int? { val i = c.getColumnIndexOrThrow(name); return if (c.isNull(i)) null else c.getInt(i) }
-        fun long(name: String): Long? { val i = c.getColumnIndexOrThrow(name); return if (c.isNull(i)) null else c.getLong(i) }
-        fun str(name: String): String? { val i = c.getColumnIndexOrThrow(name); return if (c.isNull(i)) null else c.getString(i) }
+    private class ReadingColumns(c: Cursor) {
+        val device = c.getColumnIndexOrThrow("device")
+        val timeMs = c.getColumnIndexOrThrow("time_ms")
+        val percent = c.getColumnIndexOrThrow("percent")
+        val charging = c.getColumnIndexOrThrow("charging")
+        val source = c.getColumnIndexOrThrow("source")
+        val tempTenthsC = c.getColumnIndexOrThrow("temp_tenths_c")
+        val voltageMv = c.getColumnIndexOrThrow("voltage_mv")
+        val remainingUah = c.getColumnIndexOrThrow("remaining_uah")
+        val currentNowRaw = c.getColumnIndexOrThrow("current_now_raw")
+        val currentAvgRaw = c.getColumnIndexOrThrow("current_avg_raw")
+        val plugged = c.getColumnIndexOrThrow("plugged")
+        val status = c.getColumnIndexOrThrow("status")
+        val health = c.getColumnIndexOrThrow("health")
+        val levelRaw = c.getColumnIndexOrThrow("level_raw")
+        val scale = c.getColumnIndexOrThrow("scale")
+        val cycleCount = c.getColumnIndexOrThrow("cycle_count")
+        val energyRaw = c.getColumnIndexOrThrow("energy_raw")
+        val elapsedMs = c.getColumnIndexOrThrow("elapsed_ms")
+        val bootCount = c.getColumnIndexOrThrow("boot_count")
+        val trigger = c.getColumnIndexOrThrow("read_trigger")
+        val androidDischargeMs = c.getColumnIndexOrThrow("android_discharge_ms")
+        val androidChargeMs = c.getColumnIndexOrThrow("android_charge_ms")
+        val androidPersonalized = c.getColumnIndexOrThrow("android_personalized")
+        val thermalStatus = c.getColumnIndexOrThrow("thermal_status")
+        val transport = c.getColumnIndexOrThrow("transport")
+        val displayState = c.getColumnIndexOrThrow("display_state")
+        val powerSave = c.getColumnIndexOrThrow("power_save")
+        val deviceIdle = c.getColumnIndexOrThrow("device_idle")
+        val thermalHeadroomTenths = c.getColumnIndexOrThrow("thermal_headroom_tenths")
+        val maxChargingUa = c.getColumnIndexOrThrow("max_charging_ua")
+        val maxChargingUv = c.getColumnIndexOrThrow("max_charging_uv")
+        val qualityFlags = c.getColumnIndexOrThrow("quality_flags")
+        val rssiDbm = c.getColumnIndexOrThrow("rssi_dbm")
+        val rawExtra = c.getColumnIndexOrThrow("raw_extra")
+    }
+
+    private fun readingAt(c: Cursor, columns: ReadingColumns): Reading {
+        fun int(i: Int): Int? = if (c.isNull(i)) null else c.getInt(i)
+        fun long(i: Int): Long? = if (c.isNull(i)) null else c.getLong(i)
+        fun str(i: Int): String? = if (c.isNull(i)) null else c.getString(i)
         val detail = ReadingDetail(
-            currentNowRaw = int("current_now_raw"), currentAvgRaw = int("current_avg_raw"),
-            plugged = int("plugged"), status = int("status"), health = int("health"),
-            levelRaw = int("level_raw"), scale = int("scale"), cycleCount = int("cycle_count"),
-            energyRaw = long("energy_raw"), elapsedMs = long("elapsed_ms"), bootCount = int("boot_count"),
-            trigger = str("read_trigger"),
-            androidDischargeMs = long("android_discharge_ms"), androidChargeMs = long("android_charge_ms"),
-            androidPersonalized = int("android_personalized")?.let { it == 1 },
-            thermalStatus = int("thermal_status"),
-            transport = str("transport"), displayState = int("display_state"),
-            powerSave = int("power_save")?.let { it == 1 }, deviceIdle = int("device_idle")?.let { it == 1 },
-            thermalHeadroomTenths = int("thermal_headroom_tenths"),
-            maxChargingUa = int("max_charging_ua"), maxChargingUv = int("max_charging_uv"),
-            qualityFlags = int("quality_flags"), rssiDbm = int("rssi_dbm"), rawExtra = str("raw_extra")
+            currentNowRaw = int(columns.currentNowRaw), currentAvgRaw = int(columns.currentAvgRaw),
+            plugged = int(columns.plugged), status = int(columns.status), health = int(columns.health),
+            levelRaw = int(columns.levelRaw), scale = int(columns.scale), cycleCount = int(columns.cycleCount),
+            energyRaw = long(columns.energyRaw), elapsedMs = long(columns.elapsedMs), bootCount = int(columns.bootCount),
+            trigger = str(columns.trigger),
+            androidDischargeMs = long(columns.androidDischargeMs), androidChargeMs = long(columns.androidChargeMs),
+            androidPersonalized = int(columns.androidPersonalized)?.let { it == 1 },
+            thermalStatus = int(columns.thermalStatus),
+            transport = str(columns.transport), displayState = int(columns.displayState),
+            powerSave = int(columns.powerSave)?.let { it == 1 }, deviceIdle = int(columns.deviceIdle)?.let { it == 1 },
+            thermalHeadroomTenths = int(columns.thermalHeadroomTenths),
+            maxChargingUa = int(columns.maxChargingUa), maxChargingUv = int(columns.maxChargingUv),
+            qualityFlags = int(columns.qualityFlags), rssiDbm = int(columns.rssiDbm), rawExtra = str(columns.rawExtra)
         ).takeIf { it != ReadingDetail() }
-        return Reading(c.getString(c.getColumnIndexOrThrow("device")),
-            c.getLong(c.getColumnIndexOrThrow("time_ms")),
-            c.getInt(c.getColumnIndexOrThrow("percent")),
+        return Reading(c.getString(columns.device),
+            c.getLong(columns.timeMs),
+            c.getInt(columns.percent),
             // Plugged in counts as on the charger, for old readings too (see PhoneBattery.read).
-            int("charging")?.let { it == 1 || (detail?.plugged ?: 0) > 0 },
-            c.getString(c.getColumnIndexOrThrow("source")),
-            int("temp_tenths_c"), int("voltage_mv"), int("remaining_uah"), detail)
+            int(columns.charging)?.let { it == 1 || (detail?.plugged ?: 0) > 0 },
+            c.getString(columns.source),
+            int(columns.tempTenthsC), int(columns.voltageMv), int(columns.remainingUah), detail)
     }
 
     fun deviceIds(): List<String> {
         val ids = mutableListOf<String>()
-        readableDatabase.rawQuery("SELECT DISTINCT device FROM readings ORDER BY device", null).use { c ->
+        readableDatabase.rawQuery(DEVICE_IDS_SQL, null).use { c ->
             while (c.moveToNext()) ids.add(c.getString(0))
         }
         return ids
-    }
-
-    fun readingCount(): Int = readableDatabase.rawQuery("SELECT COUNT(*) FROM readings", null).use { c ->
-        if (c.moveToFirst()) c.getInt(0) else 0
     }
 
     // ---- experiments ---------------------------------------------------------------------
@@ -592,10 +626,12 @@ class BatteryStore private constructor(context: Context) :
         while (true) {
             val page = RangeExport.Page(bounds, maxId, afterId)
             val rows = readableDatabase.rawQuery(page.sql, page.args).use { c ->
+                val columns = ReadingColumns(c)
+                val id = c.getColumnIndexOrThrow("id")
+                val charging = columns.charging
                 buildList {
                     while (c.moveToNext()) {
-                        val charging = c.getColumnIndexOrThrow("charging")
-                        add(c.getLong(c.getColumnIndexOrThrow("id")) to readingAt(c).copy(
+                        add(c.getLong(id) to readingAt(c, columns).copy(
                             charging = if (c.isNull(charging)) null else c.getInt(charging) == 1))
                     }
                 }
@@ -816,6 +852,12 @@ class BatteryStore private constructor(context: Context) :
     companion object {
         /** Every Ring reading, from the widget or Bluetooth, shares this history id. */
         const val RING_ID = "ring:samsung_widget"
+        // Each MIN seeks to the next distinct value in idx_readings_device_time.
+        const val DEVICE_IDS_SQL = """WITH RECURSIVE d(device) AS (
+            SELECT MIN(device) FROM readings
+            UNION ALL
+            SELECT (SELECT MIN(device) FROM readings WHERE device > d.device) FROM d WHERE d.device IS NOT NULL
+        ) SELECT device FROM d WHERE device IS NOT NULL"""
         private const val EXPORT_PAGE = 2000
         /** baseline/monitoring: Ring Bluetooth polling off vs on. ring_alone/ring_with_watch: Samsung's synergy claim. */
         val EXPERIMENT_MODES = listOf("baseline", "monitoring", "ring_alone", "ring_with_watch")

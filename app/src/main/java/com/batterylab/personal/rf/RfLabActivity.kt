@@ -84,6 +84,8 @@ class RfLabActivity : StyledActivity() {
     private var pendingExportId: String? = null
     private var wasRunning = false
     private var stopRequested = false
+    // The last ended session this screen has seen, so one that ended unseen still gets its result card.
+    private var seenEndedId: String? = null
     private lateinit var guidePrefs: android.content.SharedPreferences
     private var guide = GuideSteps.State()
     private var showAllRfLab = false
@@ -97,7 +99,7 @@ class RfLabActivity : StyledActivity() {
     private var guideDay = 0L
     private var createdOrientation = 0
     private val guideBluetooth by lazy { BluetoothWatch(this) }
-    /** Between onStart and onStop. A replay prepared in the background starts only while visible. */
+    /** Between onStart and onStop. */
     private var visible = false
     private var showAllSessions = false
     @Volatile private var sessionsGeneration = 0
@@ -128,6 +130,8 @@ class RfLabActivity : StyledActivity() {
         super.onCreate(savedInstanceState)
         rf = RfRuntime.controller(this)
         wasRunning = rf.running
+        // Kept across a rotation, so a session that ends while the screen is rebuilt still gets its result card.
+        seenEndedId = if (savedInstanceState?.containsKey("seenEndedId") == true) savedInstanceState.getString("seenEndedId") else rf.lastEndedId
         guidePrefs = getSharedPreferences("rf_guide", MODE_PRIVATE)
         guide = GuideSteps.load(guidePrefs.all.mapNotNull { (key, value) ->
             (value as? Long)?.let { key to it }
@@ -166,6 +170,7 @@ class RfLabActivity : StyledActivity() {
         outState.putBoolean("exportNames", pendingExportNames)
         pendingExportId?.let { outState.putString("exportId", it) }
         resultId?.let { outState.putString("resultId", it) }
+        outState.putString("seenEndedId", seenEndedId)
         outState.putInt("guideOrientation", createdOrientation)
         rf.activeId?.let { outState.putString("guideSession", it) }
         outState.putBoolean("guideBluetoothOff", guide.bluetoothOff)
@@ -184,7 +189,7 @@ class RfLabActivity : StyledActivity() {
         super.onResume()
         // A session that ended while the screen was paused still gets its result card.
         val running = rf.running
-        if ((wasRunning || stopRequested) && !running) { stopRequested = false; resultId = rf.lastEndedId; result = null; lastSessions = null }
+        showEndedResult(running)
         wasRunning = running
         observeGuideSession()
         refreshGuideHistory()
@@ -202,8 +207,17 @@ class RfLabActivity : StyledActivity() {
         visible = false
         guideBluetooth.stop()
         // Rotation keeps the session; leaving the screen ends it (R11), off the main thread.
-        rf.screenStopped(isChangingConfigurations)
-        if (!isChangingConfigurations) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (!isChangingConfigurations) {
+            // Cancels a start still waiting on the background thread, even one a rotated-away screen queued.
+            ++startGeneration
+            orphanRefusal = null
+            if (starting) {
+                // A start already inside the controller can publish its session after this callback.
+                val rf = rf
+                Background.io.execute { rf.stop(StopReason.LEFT_SCREEN) }
+            } else rf.screenStopped(false)
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
     }
 
     override fun onDestroy() {
@@ -219,15 +233,30 @@ class RfLabActivity : StyledActivity() {
     }
 
     private fun onTick() {
+        if (starting) return
+        orphanRefusal?.let { orphanRefusal = null; started(it); return }
         val running = rf.running
         syncScreenOn(running)
         observeGuideSession()
         guideEvent(GuideSteps.Tick(System.currentTimeMillis()))
         fillGuideSession()
         if (running) fillLive()
-        if ((wasRunning || stopRequested) && !running) { stopRequested = false; resultId = rf.lastEndedId; result = null; lastSessions = null; render() }
+        if (!wasRunning && running) render()
+        if (showEndedResult(running)) render()
         if (!running) RfRuntime.liveTable = null
         wasRunning = running
+    }
+
+    /**
+     * Selects the result card of a session that ended since this screen last looked, including one that
+     * started under a rotated-away screen and ended before this one saw it running.
+     */
+    private fun showEndedResult(running: Boolean): Boolean {
+        val ended = rf.lastEndedId
+        // A new process starts with no lastEndedId; null is not a new end, so a restored result card stays.
+        if (running || !(wasRunning || stopRequested || (ended != null && ended != seenEndedId))) return false
+        stopRequested = false; seenEndedId = ended; resultId = ended; result = null; lastSessions = null
+        return true
     }
 
     private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
@@ -365,7 +394,7 @@ class RfLabActivity : StyledActivity() {
         }
         body.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            if (guide.current > 0 || guide.subStep > 0) addView(guideLink("Back") { guideEvent(GuideSteps.Back(System.currentTimeMillis())) })
+            if (guide.current > 0 || guide.subStep > 0) addView(guideLink("Back") { if (!startPending()) guideEvent(GuideSteps.Back(System.currentTimeMillis())) })
             addView(guideLink("All steps") { openGuideSteps() })
             if (guide.current == 9) addView(guideLink("Later") { guideTap(GuideSteps.Action.Later) })
         })
@@ -379,6 +408,8 @@ class RfLabActivity : StyledActivity() {
     }
 
     private fun guideTap(action: GuideSteps.Action) {
+        // A start still waiting must not end up attached to a different guide step.
+        if (startPending()) return
         when (action) {
             is GuideSteps.Action.Start -> if (!rf.running && !stopRequested) {
                 scope = action.scope
@@ -456,6 +487,8 @@ class RfLabActivity : StyledActivity() {
 
     private fun openGuideSteps() {
         if (!guide.active) {
+            // A pending start owns the guide step it was started from; don't restart the guide under it.
+            if (startPending()) return
             if (Build.VERSION.SDK_INT < 31) {
                 AlertDialog.Builder(this).setTitle("Phone test guide")
                     .setMessage("The phone test guide needs Android 12 or newer, because My devices scanning needs it.")
@@ -484,6 +517,7 @@ class RfLabActivity : StyledActivity() {
                 guideDialog = AlertDialog.Builder(this).setTitle("Reset the phone test guide?")
                     .setMessage("Start again at step 1. Your sessions and battery history stay saved.")
                     .setPositiveButton("Reset") { _, _ ->
+                        if (startPending()) return@setPositiveButton
                         guide = GuideSteps.start(System.currentTimeMillis())
                         guideSessionId = null
                         if (rf.running) stopGuideSession()
@@ -604,6 +638,7 @@ class RfLabActivity : StyledActivity() {
      * together. The session starts whatever the answer; a stream without its permission says so.
      */
     private fun startLive(markNear: Boolean = false) {
+        if (startPending()) return
         val requestCode = if (markNear) RF_PERMISSIONS_NEAR else RF_PERMISSIONS
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         if (scope == Scope.EVERYTHING_NEARBY && !prefs.getBoolean(NEARBY_OK, false)) {
@@ -636,6 +671,7 @@ class RfLabActivity : StyledActivity() {
         // Empty arrays mean Android cancelled the request (another one was already showing, or it was
         // interrupted). That is no answer, so start nothing; a real Allow or Deny starts the session.
         if (permissions.isEmpty() || grantResults.isEmpty()) return
+        if (startPending()) return
         if (!rf.running) when (requestCode) {
             RF_PERMISSIONS -> beginLive(false)
             RF_PERMISSIONS_NEAR -> beginLive(true)
@@ -647,17 +683,52 @@ class RfLabActivity : StyledActivity() {
         if (it) toast("Still deleting sessions. Try again in a moment.")
     }
 
+    private fun startPending(): Boolean = starting.also {
+        if (it) toast("Starting…")
+    }
+
+    private fun queueStart(start: (Int) -> StartResult?) {
+        if (startPending()) return
+        starting = true
+        // A new start replaces any refusal kept from a rotated-away screen, so it can't show over this one.
+        orphanRefusal = null
+        val generation = startGeneration
+        val tag = TAG
+        Background.io.execute {
+            val r = try {
+                if (generation == startGeneration) start(generation) else null
+            } catch (e: Exception) {
+                android.util.Log.w(tag, "Session start failed: ${e.javaClass.simpleName}")
+                StartResult.Refused("Could not start the session: ${e.javaClass.simpleName}")
+            }
+            Background.onMain {
+                starting = false
+                if (!isDestroyed && generation == startGeneration && r != null) started(r)
+                // Left mid-start: the session began and onStop's stop ends it, so the next resume shows its result card.
+                else if (!isDestroyed && r is StartResult.Started) wasRunning = true
+                // Rotated mid-start: keep the refusal for the replacement screen, which shows it on its next tick.
+                else if (isDestroyed && generation == startGeneration && r is StartResult.Refused) orphanRefusal = r
+            }
+        }
+    }
+
     private fun beginLive(markNear: Boolean) {
         if (deleteRunning()) return
         val app = applicationContext
         val chosen = scope
+        val duration = durationS
+        val named = storeNames
         val ring = PollScheduler.ringAddress(app)
-        val table = if (chosen == Scope.EVERYTHING_NEARBY) EmitterTable(rf.store.installKey, storeNames) else null
-        val r = rf.start(StartRequest(chosen, Provenance.LIVE, durationS, emitters = table,
-            streams = { sch -> liveStreams(app, chosen, ring, table, sch) }))
-        if (r is StartResult.Started && table != null) RfRuntime.liveTable = r.id to table
-        if (r is StartResult.Started && markNear) rf.marker("near")
-        started(r)
+        val rf = rf
+        queueStart { generation ->
+            val table = if (chosen == Scope.EVERYTHING_NEARBY) EmitterTable(rf.store.installKey, named) else null
+            if (generation != startGeneration) return@queueStart null
+            val r = rf.start(StartRequest(chosen, Provenance.LIVE, duration, emitters = table,
+                streams = { sch -> liveStreams(app, chosen, ring, table, sch) }))
+            if (r is StartResult.Started && table != null) RfRuntime.liveTable = r.id to table
+            if (r is StartResult.Started && markNear) rf.marker("near")
+            r
+        }
     }
 
     /**
@@ -680,6 +751,12 @@ class RfLabActivity : StyledActivity() {
 
     companion object {
         const val EXTRA_FROM_MAIN_SCREEN = "rf_from_main_screen"
+        // Main-thread only. Shared with a replacement Activity if the screen rotates mid-start.
+        private var starting = false
+        // Main-thread only. A refusal that arrived after rotation destroyed the screen that queued the start.
+        private var orphanRefusal: StartResult.Refused? = null
+        // Bumped only when the user leaves the screen, never on rotation. Read on the background thread.
+        @Volatile private var startGeneration = 0
         private const val PREFS = "rf_lab"
         private const val NEARBY_OK = "nearby_confirmed"
 
@@ -706,18 +783,23 @@ class RfLabActivity : StyledActivity() {
     private fun startSimulated() {
         if (deleteRunning()) return
         val seed = System.currentTimeMillis()
-        started(rf.start(StartRequest(Scope.MY_LINKS, Provenance.SIMULATED, durationS, mapOf("seed" to seed.toString()),
-            { SimulatedStream.pair(seed, it) })))
+        val duration = durationS
+        val rf = rf
+        queueStart {
+            rf.start(StartRequest(Scope.MY_LINKS, Provenance.SIMULATED, duration, mapOf("seed" to seed.toString()),
+                { SimulatedStream.pair(seed, it) }))
+        }
     }
 
     private fun startReplay(id: String) {
+        if (deleteRunning()) return
+        val rf = rf
         val dir = rf.store.dir(id)
-        Background.io.execute {
-            val req = try { Replay.request(dir) } catch (e: Exception) { null }
-            Background.onMain {
-                if (isDestroyed || !visible) return@onMain
-                if (req == null) toast("This session could not be read") else if (!deleteRunning()) started(rf.start(req))
+        queueStart { generation ->
+            val req = try { Replay.request(dir) } catch (_: Exception) {
+                return@queueStart StartResult.Refused("This session could not be read")
             }
+            if (generation == startGeneration) rf.start(req) else null
         }
     }
 
@@ -1018,8 +1100,8 @@ class RfLabActivity : StyledActivity() {
         }
 
     private fun deleteSession(id: String) {
-        // Read the running session here, on the main thread where sessions start, and hold new
-        // starts until the delete is done, so the delete can't remove a session started meanwhile.
+        if (startPending()) return
+        // Capture the running session after any queued start has published it, then hold new starts.
         val activeId = rf.activeId
         lastSessions = null
         RfRuntime.deletesInFlight.incrementAndGet()
@@ -1060,6 +1142,7 @@ class RfLabActivity : StyledActivity() {
             .setMessage("This removes every saved session and every pinned device on this phone, and device numbers " +
                 "start fresh. Your battery history is not touched.")
             .setPositiveButton("Delete all") { _, _ ->
+                if (startPending()) return@setPositiveButton
                 // Same as deleteSession: the running session is read here and new starts wait.
                 val activeId = rf.activeId
                 lastSessions = null

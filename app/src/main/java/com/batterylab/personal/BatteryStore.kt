@@ -673,7 +673,7 @@ class BatteryStore private constructor(context: Context) :
         val col = head.withIndex().associate { (i, n) -> n to i }
         require("kind" in col && "timestamp_utc" in col && "percentage" in col) { "Not a Battery Lab export" }
         val existing = ReadingImportDedupe()
-        val existingExp = experiments(100_000).associateBy { "${it.device}|${it.mode}|${it.startMs}" }.toMutableMap()
+        val existingExp = experiments(Int.MAX_VALUE).associateBy { "${it.device}|${it.mode}|${it.startMs}" }.toMutableMap()
         val existingJournal = journal(Int.MAX_VALUE).mapTo(HashSet(), ContextRows::journalKey)
         val existingForecasts = forecasts().mapTo(HashSet(), ContextRows::forecastKey)
         var added = 0; var addedExp = 0; var skippedRunning = 0; var skippedDamaged = 0

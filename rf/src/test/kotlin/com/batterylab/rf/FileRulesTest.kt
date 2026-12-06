@@ -34,6 +34,22 @@ class FileRulesTest {
         }
     }
 
+    @Test fun aWriterThatFailsToStartClosesItsEventsFile() {
+        val os = java.lang.management.ManagementFactory.getOperatingSystemMXBean()
+        val unix = os as? com.sun.management.UnixOperatingSystemMXBean ?: return
+        val dir = newRoot()
+        try {
+            val before = unix.openFileDescriptorCount
+            repeat(50) {
+                assertThrows(IOException::class.java) { SessionWriter(dir, emptyMap(), 0) }
+            }
+            assertTrue("open files grew from $before to ${unix.openFileDescriptorCount}",
+                unix.openFileDescriptorCount - before < 25)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun aTornLastLineIsIgnored() {
         val t = Csv.parse("seq,t_boot_ns,rssi_dbm\n1,10,-60\n2,20,-6")
         assertEquals(1, t.rows.size)

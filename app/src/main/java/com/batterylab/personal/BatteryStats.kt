@@ -1,7 +1,6 @@
 package com.batterylab.personal
 
 import kotlin.math.max
-import kotlin.math.min
 
 /**
  * One detected charge: plugged in at [fromPct], unplugged (or last seen charging) at [toPct].
@@ -217,6 +216,4 @@ object BatteryStats {
 
     /** Energy in watt-hours for [percentUsed] of a [capacityMah] battery at a nominal 3.87 V. */
     fun wattHours(percentUsed: Int, capacityMah: Double): Double = percentUsed / 100.0 * capacityMah * 3.87 / 1000.0
-
-    fun clampPct(v: Double) = min(100.0, max(0.0, v))
 }

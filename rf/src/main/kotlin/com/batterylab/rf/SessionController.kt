@@ -159,15 +159,18 @@ class SessionController(
             props.putAll(req.extraProps)
             val streams: List<Stream>
             var emittersOnDisk = 0
-            val writer: SessionWriter
-            try {
-                writer = SessionWriter(store.dir(id), props, sizeLimitBytes, req.emittersWorstCase)
+            var pendingWriter: SessionWriter? = null
+            val writer = try {
+                val created = SessionWriter(store.dir(id), props, sizeLimitBytes, req.emittersWorstCase)
+                pendingWriter = created
                 // The device table is on disk from the start, so no row ever points at a device it lacks.
-                req.emitters?.let { emittersOnDisk = it.snapshot().let { (text, n) -> writer.writeEmitters(text); n } }
-                req.replayEmitters?.let { writer.writeEmitters(it) }
+                req.emitters?.let { emittersOnDisk = it.snapshot().let { (text, n) -> created.writeEmitters(text); n } }
+                req.replayEmitters?.let { created.writeEmitters(it) }
                 streams = req.streams(scheduler)
-                for (s in streams) writer.addStream(s.id, s.kind, s.unit, s.nominalRateHz, s.extraColumns, s.binary)
+                for (s in streams) created.addStream(s.id, s.kind, s.unit, s.nominalRateHz, s.extraColumns, s.binary)
+                created
             } catch (e: Exception) {
+                pendingWriter?.abort()
                 scheduler.shutdown()
                 store.dir(id).deleteRecursively()
                 return StartResult.Refused("Could not create the session: ${e.javaClass.simpleName}")
@@ -421,9 +424,9 @@ class SessionController(
     }
 }
 
-/** A session folder found on disk, for the list on the screen. */
-fun SessionStore.sessions(): List<SessionInfo> = ids().mapNotNull { id ->
-    try { SessionReader.read(dir(id)) } catch (_: Exception) { null }
+internal fun replayDurationS(lengthNs: Long): Int {
+    val seconds = if (lengthNs <= 0) 0L else (lengthNs - 1) / 1_000_000_000L + 1
+    return seconds.coerceIn(1L, SessionController.MAX_DURATION_S.toLong()).toInt()
 }
 
 /** Builds a replay of [dir] (R8): same order and relative timing; SIMULATED stays SIMULATED. */
@@ -435,13 +438,12 @@ object Replay {
         val lastRowNs = tables.values.flatMap { t -> t.rows.mapNotNull { t.cell(it, "t_boot_ns")?.toLongOrNull() } }
             .maxOrNull()
         val lengthNs = info.durationNs ?: lastRowNs?.let { it - base } ?: 0L
-        val durationS = ((lengthNs + 999_999_999L) / 1_000_000_000L).toInt().coerceIn(1, SessionController.MAX_DURATION_S)
         val provenance = if (info.provenance == Provenance.SIMULATED) Provenance.SIMULATED else Provenance.REPLAY
         val markers = SessionReader.markers(dir).map { (it.tBootNs - base).coerceAtLeast(0) to it.label }
         return StartRequest(
             scope = info.scope ?: Scope.MY_LINKS,
             provenance = provenance,
-            durationS = durationS,
+            durationS = replayDurationS(lengthNs),
             extraProps = mapOf(Keys.SOURCE_ID to info.id),
             replayEmitters = java.io.File(dir, FileNames.EMITTERS).takeIf { it.isFile }?.readText(Charsets.UTF_8),
             replayIdentifierMode = info.props[Keys.IDENTIFIER_MODE]?.takeIf { java.io.File(dir, FileNames.EMITTERS).isFile },

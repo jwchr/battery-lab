@@ -132,7 +132,13 @@ class SessionWriter(val dir: File, initialProps: Map<String, String>, private va
         dir.mkdirs()
         writeProps()
         eventsOut = Out(File(dir, FileNames.EVENTS))
-        rawWrite(eventsOut, Csv.line(Columns.EVENTS))
+        try {
+            rawWrite(eventsOut, Csv.line(Columns.EVENTS))
+        } catch (e: Throwable) {
+            // The caller never gets this writer, so abort() can't close the file for it.
+            try { eventsOut.stream.close() } catch (_: java.io.IOException) {}
+            throw e
+        }
     }
 
     private fun writeProps() {
@@ -272,6 +278,11 @@ class SessionWriter(val dir: File, initialProps: Map<String, String>, private va
         eventsOut.stream.flush()
         obsOut.values.forEach { it.stream.flush() }
         binOut.values.forEach { it.stream.flush() }
+    }
+
+    /** Closes the files of a session that could not start. */
+    internal fun abort() {
+        (obsOut.values + binOut.values + eventsOut).forEach { try { it.stream.close() } catch (_: Exception) { } }
     }
 
     private fun writeStreamsTable() {

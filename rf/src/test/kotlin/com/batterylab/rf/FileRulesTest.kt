@@ -3,13 +3,53 @@ package com.batterylab.rf
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.io.IOException
 import java.util.Locale
 
 /** T14 (file edge cases) and T7 (retention). */
 class FileRulesTest {
+    @Test fun abortClosesOpenFilesAndCanBeCalledTwice() {
+        val dir = newRoot()
+        val writer = SessionWriter(dir, emptyMap(), SessionController.SIZE_LIMIT_BYTES)
+        try {
+            writer.addStream("binary", "mock_binary", "bytes", 1.0, emptyList(), binary = true)
+            val payload = byteArrayOf(1, 2, 3)
+            assertTrue(writer.writeBinary("binary", 1, 2, payload))
+            writer.abort()
+            writer.abort()
+
+            assertThrows(IOException::class.java) {
+                writer.event(1, 2, EventType.NOTE)
+                writer.flush()
+            }
+            assertEquals(1, SessionReader.obs(dir, "binary").rows.size)
+            assertArrayEquals(payload, File(dir, FileNames.bin("binary")).readBytes())
+        } finally {
+            writer.abort()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun aWriterThatFailsToStartClosesItsEventsFile() {
+        val os = java.lang.management.ManagementFactory.getOperatingSystemMXBean()
+        val unix = os as? com.sun.management.UnixOperatingSystemMXBean ?: return
+        val dir = newRoot()
+        try {
+            val before = unix.openFileDescriptorCount
+            repeat(50) {
+                assertThrows(IOException::class.java) { SessionWriter(dir, emptyMap(), 0) }
+            }
+            assertTrue("open files grew from $before to ${unix.openFileDescriptorCount}",
+                unix.openFileDescriptorCount - before < 25)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun aTornLastLineIsIgnored() {
         val t = Csv.parse("seq,t_boot_ns,rssi_dbm\n1,10,-60\n2,20,-6")
         assertEquals(1, t.rows.size)

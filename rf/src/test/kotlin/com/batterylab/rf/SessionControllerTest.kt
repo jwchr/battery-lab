@@ -7,6 +7,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.nio.file.Files
 
 /** T1: the session state machine. Also R12 (nothing left running) and R18 (two probe lines). */
 class SessionControllerTest {
@@ -43,6 +44,27 @@ class SessionControllerTest {
             hooks.lines)
         // A new session can start after the stop.
         assertTrue(c.start(simulated()) is StartResult.Started)
+    }
+
+    @Test fun duplicateStreamIdsCloseTheWriterAndRemoveTheFailedSession() {
+        val root = newRoot()
+        val (c, sch) = controller(root)
+        val failedDir = c.store.dir(c.store.newId(sch.wallMs()))
+        val events = File(root, "failed-events.csv")
+        try {
+            val result = c.start(StartRequest(Scope.MY_LINKS, Provenance.SIMULATED, streams = { scheduler ->
+                // Keep a link so the buffered header can be checked after the session folder is deleted.
+                Files.createLink(events.toPath(), File(failedDir, FileNames.EVENTS).toPath())
+                listOf(SimulatedStream("duplicate", 1, scheduler), SimulatedStream("duplicate", 2, scheduler))
+            }))
+            assertEquals(StartResult.Refused("Could not create the session: IllegalArgumentException"), result)
+            assertFalse(failedDir.exists())
+            assertEquals(Csv.line(Columns.EVENTS), events.readText())
+            assertTrue(c.start(simulated()) is StartResult.Started)
+        } finally {
+            c.stop()
+            root.deleteRecursively()
+        }
     }
 
     @Test fun defaultIs90SecondsAndTheCapIs10Minutes() {

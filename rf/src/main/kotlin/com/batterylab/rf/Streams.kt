@@ -1,5 +1,6 @@
 package com.batterylab.rf
 
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
@@ -134,9 +135,13 @@ class ThreadScheduler(private val clock: Clock, name: String = "rf-timer") : Sch
 
     override fun schedule(delayNs: Long, task: () -> Unit): Cancellable {
         if (pool.isShutdown) return Cancellable { }
-        val f = pool.schedule({
-            try { task() } catch (_: Throwable) { }
-        }, delayNs.coerceAtLeast(0), TimeUnit.NANOSECONDS)
+        val f = try {
+            pool.schedule({
+                try { task() } catch (_: Throwable) { }
+            }, delayNs.coerceAtLeast(0), TimeUnit.NANOSECONDS)
+        } catch (_: RejectedExecutionException) {
+            return Cancellable { }
+        }
         return Cancellable { f.cancel(false) }
     }
 

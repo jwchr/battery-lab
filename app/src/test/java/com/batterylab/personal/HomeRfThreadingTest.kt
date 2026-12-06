@@ -196,4 +196,15 @@ class HomeRfThreadingTest {
         assertEquals(0, Regex("scroll\\.post").findAll(method(home(), "show")).count())
         assertEquals(2, Regex("restoreScroll\\(oldScroll, generation\\)").findAll(method(home(), "show")).count())
     }
+
+    @Test
+    fun startRefusalSurvivesRotation() {
+        val queue = method(rf(), "queueStart")
+        assertTrue(queue.contains("else if (isDestroyed && generation == startGeneration && r is StartResult.Refused) orphanRefusal = r"))
+        assertTrue(method(rf(), "onTick").contains("orphanRefusal?.let { orphanRefusal = null; started(it); return }"))
+        // Leaving the screen cancels the start, so a kept refusal must not show on a later visit.
+        val src = rf()
+        val onStop = src.substring(src.indexOf("override fun onStop()")).substringBefore("override fun onDestroy()")
+        assertTrue(onStop.contains("++startGeneration\n            orphanRefusal = null"))
+    }
 }

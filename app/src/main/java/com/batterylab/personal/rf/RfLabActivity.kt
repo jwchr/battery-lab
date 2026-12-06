@@ -210,6 +210,7 @@ class RfLabActivity : StyledActivity() {
         if (!isChangingConfigurations) {
             // Cancels a start still waiting on the background thread, even one a rotated-away screen queued.
             ++startGeneration
+            orphanRefusal = null
             if (starting) {
                 // A start already inside the controller can publish its session after this callback.
                 val rf = rf
@@ -233,6 +234,7 @@ class RfLabActivity : StyledActivity() {
 
     private fun onTick() {
         if (starting) return
+        orphanRefusal?.let { orphanRefusal = null; started(it); return }
         val running = rf.running
         syncScreenOn(running)
         observeGuideSession()
@@ -701,6 +703,8 @@ class RfLabActivity : StyledActivity() {
                 if (!isDestroyed && generation == startGeneration && r != null) started(r)
                 // Left mid-start: the session began and onStop's stop ends it, so the next resume shows its result card.
                 else if (!isDestroyed && r is StartResult.Started) wasRunning = true
+                // Rotated mid-start: keep the refusal for the replacement screen, which shows it on its next tick.
+                else if (isDestroyed && generation == startGeneration && r is StartResult.Refused) orphanRefusal = r
             }
         }
     }
@@ -746,6 +750,8 @@ class RfLabActivity : StyledActivity() {
         const val EXTRA_FROM_MAIN_SCREEN = "rf_from_main_screen"
         // Main-thread only. Shared with a replacement Activity if the screen rotates mid-start.
         private var starting = false
+        // Main-thread only. A refusal that arrived after rotation destroyed the screen that queued the start.
+        private var orphanRefusal: StartResult.Refused? = null
         // Bumped only when the user leaves the screen, never on rotation. Read on the background thread.
         @Volatile private var startGeneration = 0
         private const val PREFS = "rf_lab"

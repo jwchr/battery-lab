@@ -122,6 +122,16 @@ class HomeRfThreadingTest {
         assertTrue(confirm.contains("rf.store.keysStale(sessionId)"))
     }
 
+    @Test fun rotationDoesNotCancelAPendingStart() {
+        val stop = rf().substringAfter("override fun onStop()").substringBefore("override fun onDestroy()")
+        val guard = stop.indexOf("if (!isChangingConfigurations)")
+        val bump = stop.indexOf("++startGeneration")
+        assertTrue("leaving the screen must cancel a queued start", bump >= 0)
+        assertTrue("a rotation must not cancel a queued start", guard in 0 until bump)
+        // A rotated-in screen must be able to cancel the start the old screen queued.
+        assertTrue(rf().substringAfter("companion object {").contains("private var startGeneration"))
+    }
+
     @Test fun lateSessionListKeepsTheUsersScroll() {
         val sessions = method(rf(), "renderSessions")
         assertTrue(sessions.contains("val keep = if (userScrolled) scroll.scrollY else oldScroll"))

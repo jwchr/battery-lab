@@ -99,7 +99,6 @@ class RfLabActivity : StyledActivity() {
     private val guideBluetooth by lazy { BluetoothWatch(this) }
     /** Between onStart and onStop. */
     private var visible = false
-    @Volatile private var startGeneration = 0
     private var showAllSessions = false
     @Volatile private var sessionsGeneration = 0
     /** The last saved-session list read in the background, and whether it was the "show all" list. */
@@ -201,10 +200,11 @@ class RfLabActivity : StyledActivity() {
     override fun onStop() {
         super.onStop()
         visible = false
-        ++startGeneration
         guideBluetooth.stop()
         // Rotation keeps the session; leaving the screen ends it (R11), off the main thread.
         if (!isChangingConfigurations) {
+            // Cancels a start still waiting on the background thread, even one a rotated-away screen queued.
+            ++startGeneration
             if (starting) {
                 // A start already inside the controller can publish its session after this callback.
                 val rf = rf
@@ -723,6 +723,8 @@ class RfLabActivity : StyledActivity() {
         const val EXTRA_FROM_MAIN_SCREEN = "rf_from_main_screen"
         // Main-thread only. Shared with a replacement Activity if the screen rotates mid-start.
         private var starting = false
+        // Bumped only when the user leaves the screen, never on rotation. Read on the background thread.
+        @Volatile private var startGeneration = 0
         private const val PREFS = "rf_lab"
         private const val NEARBY_OK = "nearby_confirmed"
 

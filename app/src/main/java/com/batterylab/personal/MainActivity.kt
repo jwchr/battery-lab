@@ -40,6 +40,12 @@ private var testStartingSinceMs = 0L
 /** The monitoring setting from before the pending start switched it off, for a start that takes over. */
 private var testStartingWasMonitoring = false
 
+private fun saveProbe(store: BatteryStore, source: String, message: String) {
+    try { store.logProbe(source, message) } catch (e: Exception) {
+        android.util.Log.w("BatteryLabMain", "Probe save failed: ${e.javaClass.simpleName}")
+    }
+}
+
 class MainActivity : StyledActivity() {
     private lateinit var store: BatteryStore
     private var reader: RingReader? = null
@@ -61,9 +67,10 @@ class MainActivity : StyledActivity() {
         super.onCreate(savedInstanceState)
         store = BatteryStore.get(this)
         pendingWidgetId = savedInstanceState?.getInt("pendingWidgetId", pendingWidgetId) ?: pendingWidgetId
-        if (savedInstanceState == null) PhoneBattery.read(this, "app")?.let(store::append)
+        if (savedInstanceState == null) PhoneBattery.read(this, "app")?.let(::appendReading)
         PollScheduler.schedule(this)
-        Background.io.execute { CloudBackupAgent.importPending(applicationContext) }
+        val app = applicationContext
+        Background.io.execute { CloudBackupAgent.importPending(app) }
 
         setUpPage()
         if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
@@ -96,11 +103,22 @@ class MainActivity : StyledActivity() {
     }
 
     private fun refreshWidgetNow() {
-        widgetSnapshot = try {
-            SamsungWidgetSource.snapshot(this)?.also { SamsungWidgetSource.record(this, store, it, "app") }
+        val (snapshot, error) = try {
+            SamsungWidgetSource.snapshot(this) to null
         } catch (e: Exception) {
-            store.logProbe(SamsungWidgetSource.SOURCE, "Widget read failed: ${e.javaClass.simpleName}: ${e.message}")
-            null
+            null to e
+        }
+        widgetSnapshot = snapshot
+        if (snapshot == null && error == null) return
+        val app = applicationContext
+        val store = store
+        Background.io.execute {
+            try {
+                if (error != null) throw error
+                if (snapshot != null) SamsungWidgetSource.record(app, store, snapshot, "app")
+            } catch (e: Exception) {
+                saveProbe(store, SamsungWidgetSource.SOURCE, "Widget read failed: ${e.javaClass.simpleName}: ${e.message}")
+            }
         }
     }
 
@@ -128,14 +146,15 @@ class MainActivity : StyledActivity() {
     )
 
     private fun load(widget: WidgetSnapshot?, includeLab: Boolean): Loaded {
+        val app = applicationContext
         val now = System.currentTimeMillis()
-        val ringAddress = PollScheduler.ringAddress(this)
-        val ringId = PollScheduler.ringDeviceId(this)
+        val ringAddress = PollScheduler.ringAddress(app)
+        val ringId = PollScheduler.ringDeviceId(app)
         val watchId = store.primaryWatchId()
         val devices = listOf("phone" to "Phone", (watchId ?: "watch:unknown") to "Galaxy Watch8", ringId to "Galaxy Ring")
-        val gaps = PollScheduler.gapLimits(this)
-        val interval = PollScheduler.intervalMinutes(this)
-        val missing = SamsungWidgetSource.missingDevices(this)
+        val gaps = PollScheduler.gapLimits(app)
+        val interval = PollScheduler.intervalMinutes(app)
+        val missing = SamsungWidgetSource.missingDevices(app)
         val boards = devices.map { (id, _) ->
             val history = store.recent(id, 1000)
             val last = DeviceCard.shown(history)
@@ -157,11 +176,11 @@ class MainActivity : StyledActivity() {
         val results = HomeHistory.experiments(runs, if (runs.isEmpty()) emptyList() else store.since(ringId, runs.minOf { it.startMs }))
         return Loaded(devices, ringAddress, boards, series, units, life,
             if (includeLab) store.lastProbeEvent(ringId) else null, if (includeLab) store.activeExperiment() else null,
-            results, interval, PollScheduler.ringEnabled(this), SamsungWidgetSource.widgetId(this) != null,
-            DriveBackup.isOn(this), DriveBackup.treeUri(this) == null && DriveBackup.uri(this) != null, DriveBackup.lastBackupMs(this),
-            if (boards[0].fresh) AndroidEstimates.read(this) else null, widget,
-            if (includeLab && widget != null && widget.slots.isNotEmpty()) PhoneBattery.read(this, "app") else null,
-            widget?.slots?.associateWith { SamsungWidgetSource.labelFor(this, it.fingerprint) } ?: emptyMap())
+            results, interval, PollScheduler.ringEnabled(app), SamsungWidgetSource.widgetId(app) != null,
+            DriveBackup.isOn(app), DriveBackup.treeUri(app) == null && DriveBackup.uri(app) != null, DriveBackup.lastBackupMs(app),
+            if (boards[0].fresh) AndroidEstimates.read(app) else null, widget,
+            if (includeLab && widget != null && widget.slots.isNotEmpty()) PhoneBattery.read(app, "app") else null,
+            widget?.slots?.associateWith { SamsungWidgetSource.labelFor(app, it.fingerprint) } ?: emptyMap())
     }
 
     private fun render() {
@@ -274,8 +293,9 @@ class MainActivity : StyledActivity() {
                 if (singleFile) button("Switch to a folder (keeps ${DriveBackup.KEEP} copies)") { pickFolder() }
                 button("Back up now") {
                     toast("Backing up\u2026")
+                    val app = applicationContext
                     Background.io.execute {
-                        val ok = DriveBackup.maybeBackup(this@MainActivity, store, force = true)
+                        val ok = DriveBackup.maybeBackup(app, store, force = true)
                         Background.onMain {
                             if (isDestroyed) return@onMain
                             toast(if (ok) "Backup saved" else "Backup failed; check that the backup folder or file still exists")
@@ -318,7 +338,8 @@ class MainActivity : StyledActivity() {
                 readRing { }
             }
             button("Enter Ring % manually") { manualReading() }
-            button(if (l.ringEnabled) "Stop Ring monitoring" else "Enable Ring monitoring (15 min)") {
+            button(if (l.ringEnabled) "Stop Ring monitoring"
+                else "Enable Ring monitoring (every ${PollScheduler.intervalLabel(l.interval)})") {
                 if (ringAddress == null) { toast("Choose your Ring first"); return@button }
                 if (!ExperimentEndpoint.monitoringSwitchAllowed(store.activeExperiment()?.mode)) {
                     toast("Finish the current test before changing Ring monitoring")
@@ -401,7 +422,7 @@ class MainActivity : StyledActivity() {
                 }, RESTORE_CSV)
             }
             button("Record current phone battery now") {
-                PhoneBattery.read(this@MainActivity, "manual")?.let(store::append)
+                PhoneBattery.read(this@MainActivity, "manual")?.let(::appendReading)
                 render()
             }
             addView(label("For Watch8 data, install the included Wear OS companion and open it once. " +
@@ -414,15 +435,6 @@ class MainActivity : StyledActivity() {
     /** Puts the scroll back after a rebuild, unless the screen closed or a newer render took over. */
     private fun restoreScroll(oldScroll: Int, generation: Int) = scroll.post {
         if (!isDestroyed && !isFinishing && generation == renderGeneration) scroll.scrollTo(0, oldScroll)
-    }
-
-    private fun sourceName(source: String) = when (source) {
-        SamsungWidgetSource.SOURCE -> "Samsung widget"
-        "android" -> "Android"
-        "wear_os" -> "Wear OS app"
-        "manual_widget" -> "manual entry"
-        "ring_ble" -> "Ring BLE"
-        else -> source
     }
 
     /**
@@ -716,8 +728,18 @@ class MainActivity : StyledActivity() {
         val names = arrayOf("Galaxy Ring", "Galaxy Watch", "This phone", "Other device / ignore")
         AlertDialog.Builder(this).setTitle("Which device shows ${slot.percent}% in Samsung's widget?")
             .setItems(names) { _, which ->
-                SamsungWidgetSource.setLabel(this, fingerprint, labels[which])
-                widgetSnapshot?.let { SamsungWidgetSource.record(this, store, it, "manual") }
+                val app = applicationContext
+                val snapshot = widgetSnapshot
+                val label = labels[which]
+                val store = store
+                Background.io.execute {
+                    try {
+                        SamsungWidgetSource.setLabel(app, fingerprint, label)
+                        if (snapshot != null) SamsungWidgetSource.record(app, store, snapshot, "manual")
+                    } catch (e: Exception) {
+                        saveProbe(store, SamsungWidgetSource.SOURCE, "Widget label save failed: ${e.javaClass.simpleName}")
+                    }
+                }
                 render()
             }.setNegativeButton("Cancel", null).show()
     }
@@ -746,7 +768,7 @@ class MainActivity : StyledActivity() {
                 SamsungWidgetSource.host(this).startAppWidgetConfigureActivityForResult(this, id, 0, CONFIGURE_WIDGET, null)
                 return
             } catch (e: Exception) {
-                store.logProbe(SamsungWidgetSource.SOURCE, "Widget settings screen unavailable: ${e.javaClass.simpleName}")
+                queueProbe(SamsungWidgetSource.SOURCE, "Widget settings screen unavailable: ${e.javaClass.simpleName}")
             }
         }
         afterWidgetReady()
@@ -757,7 +779,7 @@ class MainActivity : StyledActivity() {
      * what the widget actually shows, not just that binding finished.
      */
     private fun afterWidgetReady(settingsCancelled: Boolean = false) {
-        if (settingsCancelled) store.logProbe(SamsungWidgetSource.SOURCE, "Widget settings screen cancelled")
+        if (settingsCancelled) queueProbe(SamsungWidgetSource.SOURCE, "Widget settings screen cancelled")
         toast(if (settingsCancelled) "Widget settings cancelled. Checking whether the widget still shows readings…"
               else "Checking the Samsung Battery widget…")
         render()
@@ -814,13 +836,13 @@ class MainActivity : StyledActivity() {
             // Leaving the screen cancels the read: keep a reading if one arrived, but don't toast,
             // log "Cancelled" as a Bluetooth failure, or render a destroyed page.
             // A rotation also destroys the page, so [failed] still runs to undo any setup.
-            if (isDestroyed) { reading?.let(store::append); failed(); return@RingReader }
+            if (isDestroyed) { reading?.let(::appendReading); failed(); return@RingReader }
             if (reading != null) {
-                store.append(reading)
+                appendReading(reading)
                 ready(reading)
                 toast("Ring: ${reading.percent}%")
             } else {
-                store.logProbe(BatteryStore.RING_ID, error ?: "Unknown BLE error")
+                queueProbe(BatteryStore.RING_ID, error ?: "Unknown BLE error")
                 toast("Ring BLE failed: ${error ?: "Unknown"}. Manual entry is available.")
                 failed()
             }
@@ -838,10 +860,25 @@ class MainActivity : StyledActivity() {
             .setView(edit).setPositiveButton("Save") { _, _ ->
                 val pct = edit.text.toString().toIntOrNull()
                 if (pct == null || pct !in 0..100) { toast("Enter 0–100"); return@setPositiveButton }
-                store.append(Reading(PollScheduler.ringDeviceId(this), System.currentTimeMillis(), pct, null, "manual_widget",
-                    detail = ReadingDetail.clock(this, "manual")))
+                val app = applicationContext
+                appendReading(Reading(PollScheduler.ringDeviceId(app), System.currentTimeMillis(), pct, null, "manual_widget",
+                    detail = ReadingDetail.clock(app, "manual")))
                 render()
             }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun appendReading(reading: Reading) {
+        val store = store
+        Background.io.execute {
+            try { store.append(reading) } catch (e: Exception) {
+                android.util.Log.w("BatteryLabMain", "Reading save failed: ${e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private fun queueProbe(source: String, message: String) {
+        val store = store
+        Background.io.execute { saveProbe(store, source, message) }
     }
 
     /**
@@ -850,15 +887,29 @@ class MainActivity : StyledActivity() {
      */
     private fun freshRingReading(mode: String, failed: () -> Unit = {}, next: (Reading) -> Unit) {
         refreshWidget()
-        val widgetRing = widgetSnapshot?.slots?.firstOrNull {
-            SamsungWidgetSource.labelFor(this, it.fingerprint) == SamsungWidgetSource.LABEL_RING
-        }?.percent
-        val choice = ExperimentEndpoint.choose(mode, widgetRing, store.latest(PollScheduler.ringDeviceId(this)),
-            System.currentTimeMillis(), PollScheduler.ringAddress(this) != null)
-        when (choice) {
-            is ExperimentEndpoint.Choice.Use -> next(choice.reading)
-            ExperimentEndpoint.Choice.ReadBle -> readRing(failed, next)
-            is ExperimentEndpoint.Choice.Refuse -> { toast(choice.reason); failed() }
+        val app = applicationContext
+        val snapshot = widgetSnapshot
+        val store = store
+        // The widget save and any pending manual entry are already ahead of this lookup.
+        Background.io.execute {
+            val choice = try {
+                val widgetRing = snapshot?.slots?.firstOrNull {
+                    SamsungWidgetSource.labelFor(app, it.fingerprint) == SamsungWidgetSource.LABEL_RING
+                }?.percent
+                ExperimentEndpoint.choose(mode, widgetRing, store.latest(PollScheduler.ringDeviceId(app)),
+                    System.currentTimeMillis(), PollScheduler.ringAddress(app) != null)
+            } catch (e: Exception) {
+                android.util.Log.w("BatteryLabMain", "Ring endpoint lookup failed: ${e.javaClass.simpleName}")
+                ExperimentEndpoint.Choice.Refuse("Couldn't read the stored Ring history. Try again in a moment.")
+            }
+            Background.onMain {
+                if (isDestroyed || isFinishing) { failed(); return@onMain }
+                when (choice) {
+                    is ExperimentEndpoint.Choice.Use -> next(choice.reading)
+                    ExperimentEndpoint.Choice.ReadBle -> readRing(failed, next)
+                    is ExperimentEndpoint.Choice.Refuse -> { toast(choice.reason); failed() }
+                }
+            }
         }
     }
 
@@ -996,11 +1047,12 @@ class MainActivity : StyledActivity() {
         }
         if (requestCode == PICK_BACKUP && resultCode == RESULT_OK) {
             val uri = data?.data ?: return
+            val app = applicationContext
             try {
                 DriveBackup.enableFolder(this, uri)
             } catch (e: Exception) { toast("Couldn't use that folder: ${e.message}"); return }
             Background.io.execute {
-                val ok = DriveBackup.maybeBackup(this, store, force = true)
+                val ok = DriveBackup.maybeBackup(app, store, force = true)
                 Background.onMain {
                     if (isDestroyed) return@onMain
                     toast(if (ok) "Backup on: first copy saved" else "Backup on; first save failed")
@@ -1012,12 +1064,13 @@ class MainActivity : StyledActivity() {
         }
         if (requestCode == RESTORE_CSV && resultCode == RESULT_OK) {
             val uri = data?.data ?: return
+            val app = applicationContext
             toast("Restoring\u2026")
             Background.io.execute {
                 val message = try {
-                    val raw = contentResolver.openInputStream(uri) ?: error("the file couldn't be opened")
+                    val raw = app.contentResolver.openInputStream(uri) ?: error("the file couldn't be opened")
                     val (rows, tests) = BackupStreams.readMaybeGzip(raw, store::importCsv)
-                    PollScheduler.afterImport(this, store)
+                    PollScheduler.afterImport(app, store)
                     "Restored $rows readings and $tests tests (duplicates skipped)"
                 } catch (e: Exception) { "Restore failed: ${e.message ?: e.javaClass.simpleName}" }
                 Background.onMain { if (!isDestroyed) { toast(message); render() } }
@@ -1026,9 +1079,10 @@ class MainActivity : StyledActivity() {
         }
         if (requestCode == EXPORT_CSV && resultCode == RESULT_OK) {
             val uri = data?.data ?: return
+            val app = applicationContext
             Background.io.execute {
                 val error = try {
-                    val out = openTruncating { contentResolver.openOutputStream(uri, it) } ?: error("the app that holds the file didn't open it")
+                    val out = openTruncating { app.contentResolver.openOutputStream(uri, it) } ?: error("the app that holds the file didn't open it")
                     out.bufferedWriter().use(store::exportCsv)
                     null
                 } catch (e: Exception) { e.message ?: e.javaClass.simpleName }

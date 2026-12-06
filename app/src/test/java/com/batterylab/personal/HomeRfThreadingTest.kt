@@ -96,7 +96,6 @@ class HomeRfThreadingTest {
         assertTrue(method(rf(), "deleteRunning").contains("RfRuntime.deletesInFlight.get() > 0"))
         assertTrue(method(rf(), "beginLive").lines()[1].contains("if (deleteRunning()) return"))
         assertTrue(method(rf(), "startSimulated").lines()[1].contains("if (deleteRunning()) return"))
-        assertTrue(method(rf(), "startReplay").contains("else if (!deleteRunning()) started(rf.start(req))"))
         // Only these three places start a session.
         assertEquals(3, Regex("rf\\.start\\(").findAll(rf()).count())
     }

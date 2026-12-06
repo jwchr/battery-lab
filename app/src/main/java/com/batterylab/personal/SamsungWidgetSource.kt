@@ -223,14 +223,6 @@ object SamsungWidgetSource {
             }
         }.toSet()
 
-    /** Snapshot + record; logs and swallows failures so callers (jobs) never crash. */
-    fun sample(context: Context, store: BatteryStore): List<Reading> = try {
-        snapshot(context)?.let { record(context, store, it) }.orEmpty()
-    } catch (e: Exception) {
-        store.logProbe(SOURCE, "Widget read failed: ${e.javaClass.simpleName}: ${e.message}")
-        emptyList()
-    }
-
     fun labelFor(context: Context, fingerprint: String?): String? = match(context, fingerprint)?.first
 
     /** Best label and its fingerprint distance, or null when nothing is close enough. */

@@ -236,7 +236,7 @@ class RangeExportActivity : StyledActivity() {
                 val result = try {
                     check(!cancelled)
                     staged.inputStream().use { input ->
-                        (context.contentResolver.openOutputStream(uri, "wt") ?: error("Output unavailable")).use { output ->
+                        (openTruncating { context.contentResolver.openOutputStream(uri, it) } ?: error("Output unavailable")).use { output ->
                             val buffer = ByteArray(8192)
                             while (true) {
                                 check(!cancelled)
@@ -247,7 +247,10 @@ class RangeExportActivity : StyledActivity() {
                         }
                     }
                     "Analysis CSV exported. It cannot be restored as a backup."
-                } catch (e: Exception) { "Export failed; the destination may be incomplete. History is unchanged." }
+                } catch (e: Exception) {
+                    val why = if (cancelled) "cancelled" else e.message ?: e.javaClass.simpleName
+                    "Export failed ($why); the destination may be incomplete. History is unchanged."
+                }
                 finally { staged.delete() }
                 Background.onMain { finish(result) }
             }

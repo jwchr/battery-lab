@@ -110,12 +110,6 @@ object CapacityProxy {
     private fun iqr(values: List<Double>): Double? {
         if (values.size < 4) return null
         val sorted = values.sorted()
-        fun quantile(q: Double): Double {
-            val position = q * sorted.lastIndex
-            val lower = position.toInt()
-            val upper = minOf(lower + 1, sorted.lastIndex)
-            return sorted[lower] + (sorted[upper] - sorted[lower]) * (position - lower)
-        }
-        return quantile(0.75) - quantile(0.25)
+        return HonestyAuditor.quantile(sorted, 0.75) - HonestyAuditor.quantile(sorted, 0.25)
     }
 }

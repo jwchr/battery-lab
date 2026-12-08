@@ -1116,7 +1116,6 @@ class MainActivity : StyledActivity() {
     override fun onDestroy() {
         ++renderGeneration
         reader?.cancel()
-        if (::store.isInitialized) store.close()
         super.onDestroy()
     }
 }

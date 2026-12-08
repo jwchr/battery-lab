@@ -233,6 +233,11 @@ class HomeRfThreadingTest {
         assertTrue(src.contains("private fun needsTick() = starting || orphanRefusal != null || rf.running || stopRequested || wasRunning || guide.active"))
         assertTrue(method(src, "render").contains("ensureTicking()"))
         assertTrue(method(src, "queueStart").contains("ensureTicking()"))
+        // A screen that replaces a rotated one keeps ticking through a start the old screen queued:
+        // the start flag and the kept refusal are shared (companion object), not per screen.
+        val shared = src.substringAfter("companion object {")
+        assertTrue(shared.contains("private var starting = false"))
+        assertTrue(shared.contains("private var orphanRefusal: StartResult.Refused? = null"))
         // The live device list is not rebuilt under a finger that is pressing a row.
         assertTrue(method(src, "fillLive").contains("anyPressed(devices)"))
     }

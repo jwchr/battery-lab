@@ -2,6 +2,7 @@ package com.batterylab.personal
 
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -56,11 +57,10 @@ class WatchReceiverIsolationTest {
         assertEquals(0, failed)
     }
 
-    @Test fun receiverUsesIsolationAndAlwaysClosesTheStore() {
+    @Test fun receiverUsesIsolationWithoutCallingTheNoOpClose() {
         val source = listOf(File("src/main/java/com/batterylab/personal/WatchReceiver.kt"), File("app/src/main/java/com/batterylab/personal/WatchReceiver.kt")).first { it.isFile }.readText()
             .substringAfter("override fun onDataChanged(")
         assertTrue(source.contains("forEachIsolated(events"))
-        assertTrue(Regex("finally\\s*\\{\\s*store\\.close\\(\\)").containsMatchIn(source))
-        assertEquals(1, Regex("store\\.close\\(\\)").findAll(source).count())
+        assertFalse(source.contains("store.close()"))
     }
 }

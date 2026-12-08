@@ -15,9 +15,11 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.net.Uri
 import android.provider.Settings
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.CheckBox
 import android.widget.EditText
@@ -116,9 +118,18 @@ class RfLabActivity : StyledActivity() {
     private var resultDevices: List<DeviceView> = emptyList()
     private var pendingExportNames = false
     private val main = Handler(Looper.getMainLooper())
+    private var inForeground = false
+    private var ticking = false
     private val refresh = object : Runnable {
-        override fun run() { onTick(); main.postDelayed(this, 500) }
+        override fun run() {
+            onTick()
+            if (inForeground && needsTick()) main.postDelayed(this, 500) else ticking = false
+        }
     }
+    // The live device list: when it was last rebuilt, for which box, and what it showed.
+    private var devicesFilledAt = 0L
+    private var devicesFilledBox: LinearLayout? = null
+    private var devicesShown: List<DeviceView>? = null
 
     private val EXPORT_ZIP = 201
     private val IMPORT_ZIP = 202
@@ -194,12 +205,29 @@ class RfLabActivity : StyledActivity() {
         observeGuideSession()
         refreshGuideHistory()
         render()
-        main.post(refresh)
+        inForeground = true
+        ensureTicking()
     }
 
     override fun onPause() {
         super.onPause()
+        inForeground = false
+        ticking = false
         main.removeCallbacks(refresh)
+    }
+
+    /**
+     * The 500 ms tick runs only while something can change without a tap: a start in flight (or a
+     * refusal kept from a rotated-away screen), a running or stopping session, a session that just
+     * ended and still needs its result card, or the phone test guide with its timers.
+     */
+    private fun needsTick() = starting || orphanRefusal != null || rf.running || stopRequested || wasRunning || guide.active
+
+    /** Starts the tick if this screen is in front and it is not already running. */
+    private fun ensureTicking() {
+        if (!inForeground || ticking) return
+        ticking = true
+        main.post(refresh)
     }
 
     override fun onStop() {
@@ -547,6 +575,7 @@ class RfLabActivity : StyledActivity() {
     }
 
     private fun render(scrollToTop: Boolean = false) {
+        ensureTicking()
         ++sessionsGeneration
         val oldScroll = if (scrollToTop) 0 else scroll.scrollY
         userScrolled = false
@@ -692,6 +721,7 @@ class RfLabActivity : StyledActivity() {
         starting = true
         // A new start replaces any refusal kept from a rotated-away screen, so it can't show over this one.
         orphanRefusal = null
+        ensureTicking()
         val generation = startGeneration
         val tag = TAG
         Background.io.execute {
@@ -843,7 +873,7 @@ class RfLabActivity : StyledActivity() {
             .setNegativeButton("Cancel", null).show()
     }
 
-    private fun fillLive() {
+    private fun fillLive(forceDevices: Boolean = false) {
         val box = liveBox ?: return
         val snap = rf.snapshot() ?: return
         box.removeAllViews()
@@ -853,9 +883,19 @@ class RfLabActivity : StyledActivity() {
         for (s in snap.streams) addStream(box, s, snap.nowNs)
         val devices = deviceBox ?: return
         val live = RfRuntime.liveTable?.takeIf { it.first == rf.activeId }?.second ?: return
+        val shown = live.devices()
+        val now = SystemClock.elapsedRealtime()
+        // Rebuilding the buttons under a finger cancels the tap, so the list waits while one is pressed,
+        // changes at most once a second, and only when what it shows changed.
+        if (!forceDevices && devices === devicesFilledBox &&
+            (shown == devicesShown || now - devicesFilledAt < 1_000 || anyPressed(devices))) return
+        devicesFilledBox = devices; devicesShown = shown; devicesFilledAt = now
         devices.removeAllViews()
-        fillDevices(devices, live.devices(), live = true, sessionId = rf.activeId)
+        fillDevices(devices, shown, live = true, sessionId = rf.activeId)
     }
+
+    private fun anyPressed(v: View): Boolean =
+        v.isPressed || (v is ViewGroup && (0 until v.childCount).any { anyPressed(v.getChildAt(it)) })
 
     // Device list (R31)
 
@@ -892,7 +932,7 @@ class RfLabActivity : StyledActivity() {
         }
     }
 
-    private fun refreshDevices() { if (rf.running) fillLive() else render() }
+    private fun refreshDevices() { if (rf.running) fillLive(forceDevices = true) else render() }
 
     /** R31: pin a Bluetooth device as yours. A pin stores a key and an alias; it never connects or pairs. */
     private fun deviceMenu(d: DeviceView, sessionId: String?) {

@@ -73,6 +73,7 @@ class BleScanAdapter(context: Context) : BleScanPort {
         try { manager?.adapter?.bluetoothLeScanner?.stopScan(cb) } catch (_: Exception) { }
     }
 
-    override fun watchBluetooth(listener: (Boolean) -> Unit) = watch.start(null, listener)
+    // Off the main thread: turning Bluetooth off makes the hub hash and write what it holds.
+    override fun watchBluetooth(listener: (Boolean) -> Unit) = watch.start(RfReceiverThread.handler, listener)
     override fun unwatchBluetooth() = watch.stop()
 }

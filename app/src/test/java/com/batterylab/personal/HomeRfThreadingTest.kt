@@ -224,4 +224,23 @@ class HomeRfThreadingTest {
         assertTrue(src.contains("phonePercent = PhoneBattery.percentNow(context))"))
         assertTrue(method(src, "recognizePhoneSlot").contains("val android = snapshot.phonePercent ?: "))
     }
+
+    @Test
+    fun idleRfLabStopsTicking() {
+        // #105 F12: the half-second refresh only runs while something on screen is changing.
+        val src = rf()
+        assertTrue(src.contains("if (inForeground && needsTick()) main.postDelayed(this, 500) else ticking = false"))
+        assertTrue(src.contains("private fun needsTick() = starting || orphanRefusal != null || rf.running || stopRequested || wasRunning || guide.active"))
+        assertTrue(method(src, "render").contains("ensureTicking()"))
+        assertTrue(method(src, "queueStart").contains("ensureTicking()"))
+        // The live device list is not rebuilt under a finger that is pressing a row.
+        assertTrue(method(src, "fillLive").contains("anyPressed(devices)"))
+    }
+
+    @Test
+    fun scanReceiversRunOffTheScreenThread() {
+        // #105 F13: Wi-Fi results and Bluetooth on/off changes arrive on the shared receiver thread.
+        assertTrue(source("com/batterylab/personal/rf/WifiScanAdapter.kt").contains("val handler = RfReceiverThread.handler"))
+        assertTrue(source("com/batterylab/personal/rf/BleScanAdapter.kt").contains("watch.start(RfReceiverThread.handler, listener)"))
+    }
 }

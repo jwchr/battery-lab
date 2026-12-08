@@ -46,8 +46,10 @@ class WifiScanAdapter(context: Context) : WifiScanPort {
                 listener(intent.getBooleanExtra(WifiManager.EXTRA_RESULTS_UPDATED, false))
         }
         val filter = IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION)
-        if (Build.VERSION.SDK_INT >= 33) app.registerReceiver(r, filter, Context.RECEIVER_NOT_EXPORTED)
-        else app.registerReceiver(r, filter)
+        // Results arrive on RF Lab's receiver thread: the stream hashes every access point and writes files.
+        val handler = RfReceiverThread.handler
+        if (Build.VERSION.SDK_INT >= 33) app.registerReceiver(r, filter, null, handler, Context.RECEIVER_NOT_EXPORTED)
+        else app.registerReceiver(r, filter, null, handler)
         receiver = r
     }
 

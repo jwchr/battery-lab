@@ -44,8 +44,8 @@ class Audit2PerfTest {
     @Test fun statsChecksTheKeyBeforeLoadingHistory() {
         val load = source("StatsActivity").substringAfter("private fun load(): Loaded {")
             .substringBefore("private fun renderTitle")
-        val cache = load.substringBefore("val computed = cache.get(key) {")
-        val miss = load.substringAfter("val computed = cache.get(key) {", "")
+        val cache = load.substringBefore("val computed = cache.get(key, cacheable = { !it.hasFailedSection() }) {")
+        val miss = load.substringAfter("val computed = cache.get(key, cacheable = { !it.hasFailedSection() }) {", "")
         assertTrue(cache.contains("store.statsVersion()"))
         assertTrue(miss.contains("store.since("))
         assertTrue(miss.contains("StatsPrecomputer.compute(raw, now)"))

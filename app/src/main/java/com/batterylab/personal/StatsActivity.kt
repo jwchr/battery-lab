@@ -24,9 +24,9 @@ import kotlin.math.roundToInt
 internal class StatsCache<K, V : Any> {
     private var entry: Pair<K, V>? = null
 
-    fun get(key: K, compute: () -> V): V {
+    fun get(key: K, cacheable: (V) -> Boolean = { true }, compute: () -> V): V {
         entry?.let { if (it.first == key) return it.second }
-        return compute().also { entry = key to it }
+        return compute().also { entry = if (cacheable(it)) key to it else null }
     }
 }
 
@@ -113,7 +113,7 @@ class StatsActivity : StyledActivity() {
         val key = CacheKey(store.statsVersion(), PollScheduler.gapLimits(this), usageGranted, hiddenApps,
             prefs.getFloat(KEY_CENTS_PER_KWH, DEFAULT_CENTS_PER_KWH.toFloat()).toDouble(),
             prefs.contains(KEY_CENTS_PER_KWH), ZoneId.systemDefault(), now / 60_000L)
-        val computed = cache.get(key) {
+        val computed = cache.get(key, cacheable = { !it.hasFailedSection() }) {
             val ringId = PollScheduler.ringDeviceId(this)
             val watchId = store.primaryWatchId()
             val devices = listOf(Triple("phone", "Phone", Palette.phone),

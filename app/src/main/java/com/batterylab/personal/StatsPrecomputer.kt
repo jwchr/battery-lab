@@ -91,7 +91,13 @@ internal object StatsPrecomputer {
         val overhead: SectionResult<Overhead.Summary>,
         val capabilities: SectionResult<Capabilities>,
         val funFacts: SectionResult<Fun?>,
-    )
+    ) {
+        /** True when any section failed; such a result is shown but never cached, so a retry recomputes. */
+        fun hasFailedSection(): Boolean = javaClass.declaredFields.any { field ->
+            SectionResult::class.java.isAssignableFrom(field.type) &&
+                field.apply { isAccessible = true }.get(this) is SectionResult.Failed
+        }
+    }
 
     private fun <T> SectionResult<T>.get(): T = when (this) {
         is SectionResult.Ok -> value

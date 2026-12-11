@@ -1,0 +1,282 @@
+package com.batterylab.personal
+
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.util.ArrayDeque
+import java.util.Properties
+
+class Audit2BugsTest {
+    @get:Rule val files = TemporaryFolder()
+
+    private class PowerQueue(connected: Boolean) {
+        var now = 100_000L
+        var sample = 1
+        var finishes = 0
+        val snapshots = mutableListOf<Pair<String, Long>>()
+        val saved = mutableListOf<Pair<String, Int>>()
+        val io = ArrayDeque<() -> Unit>()
+        val timers = mutableMapOf<Long, () -> Unit>()
+
+        init {
+            PowerReceiverAsync.runWithSnapshot(
+                connected = connected,
+                isCurrent = { true },
+                snapshot = { trigger ->
+                    snapshots += trigger to now
+                    val captured = sample
+                    val save: () -> Unit = { saved.add(trigger to captured) }
+                    save
+                },
+                logLate = { fail("The plug event was current") },
+                finish = { finishes++ },
+                postToIo = { io.addLast(it) },
+                postDelayed = { delay, task -> timers[now + delay] = task },
+                now = { now },
+            )
+        }
+
+        fun drain() { while (io.isNotEmpty()) io.removeFirst().invoke() }
+    }
+
+    @Test fun powerSnapshotsHappenAtReceiptAndAtSettleEvenWithBusyIo() {
+        val receiver = source("PowerConnectionReceiver.kt").substringBefore("internal object PowerReceiverAsync")
+        assertTrue(receiver.contains("PowerReceiverAsync.runWithSnapshot("))
+        assertTrue(receiver.contains("snapshot = { trigger -> snapshot(app, trigger) }"))
+        val plug = PowerQueue(connected = true)
+        assertEquals(listOf("plug" to 100_000L), plug.snapshots)
+        plug.now = 103_500L
+        plug.sample = 2
+        plug.timers.getValue(plug.now).invoke()
+        assertEquals(listOf("plug" to 100_000L, "plug_settled" to 103_500L), plug.snapshots)
+        assertTrue(plug.saved.isEmpty())
+
+        plug.now = 107_999L
+        plug.sample = 3
+        plug.drain()
+        assertEquals(listOf("plug" to 1, "plug_settled" to 2), plug.saved)
+        plug.timers.getValue(108_000L).invoke()
+        assertEquals(1, plug.finishes)
+
+        val unplug = PowerQueue(connected = false)
+        assertEquals(listOf("unplug" to 100_000L), unplug.snapshots)
+        unplug.now = 107_999L
+        unplug.sample = 2
+        unplug.drain()
+        assertEquals(listOf("unplug" to 1), unplug.saved)
+        unplug.timers.getValue(108_000L).invoke()
+        assertEquals(1, unplug.finishes)
+    }
+
+    @Test fun powerSaveAtDeadlineStillSavesOnTimeSnapshotsEvenIfTheMainTimerHasNotRun() {
+        val plug = PowerQueue(connected = true)
+        plug.now = 103_500L
+        plug.timers.getValue(plug.now).invoke()
+        plug.now = 108_000L
+        plug.drain()
+        assertEquals(2, plug.snapshots.size)
+        assertEquals(listOf("plug" to 1, "plug_settled" to 1), plug.saved)
+        assertEquals(1, plug.finishes)
+        plug.timers.getValue(plug.now).invoke()
+        assertEquals(1, plug.finishes)
+    }
+
+    @Test fun lateSettledCallbackStillLetsTheOnTimePlugSnapshotSave() {
+        val plug = PowerQueue(connected = true)
+        plug.now = 106_000L
+        plug.timers.getValue(103_500L).invoke()
+        plug.drain()
+        assertEquals(listOf("plug" to 100_000L), plug.snapshots)
+        assertEquals(listOf("plug" to 1), plug.saved)
+        assertEquals(1, plug.finishes)
+    }
+
+    @Test fun mainActivityExperimentDatabaseCallsAreInsideWorkerBlocks() {
+        val home = source("MainActivity.kt")
+        val load = home.substringAfter("private fun load(").substringBefore("private fun render(")
+        assertTrue(load.contains("store.activeExperiment()"))
+        assertTrue(blocks(home, "Background.io.execute").any { home.substring(it).contains("load(widget, includeLab)") })
+        val clicks = home.replace(load, "")
+        val workers = blocks(clicks, "Background.io.execute")
+        for (method in listOf("activeExperiment", "startExperiment", "finishExperiment", "abandonExperiment")) {
+            val calls = Regex("""\bstore\.$method\(""").findAll(clicks).toList()
+            assertTrue("Missing $method", calls.isNotEmpty())
+            for (call in calls) assertTrue("$method must run on the worker", workers.any { call.range.first in it })
+        }
+        for (lock in blocks(clicks, "synchronized(PollScheduler.experimentLock)")) {
+            val criticalSection = clicks.substring(lock)
+            assertFalse(criticalSection.contains("Background.onMain"))
+            assertFalse(criticalSection.contains("showExperimentResult("))
+        }
+        for (cancel in Regex("""(?<!fun )\bcancelTestStart\(""").findAll(clicks)) {
+            assertTrue("The start cleanup must acquire its lock on the worker", workers.any { cancel.range.first in it })
+        }
+        assertTrue(clicks.contains("testStartingSinceMs != attempt ->"))
+        assertTrue(clicks.contains("if (testStartingSinceMs == attempt)"))
+    }
+
+    @Test fun csvRestoreUsesLocalCopyAndCleansUpAfterSuccess() {
+        val home = source("MainActivity.kt")
+        val restore = home.substringAfter("if (requestCode == RESTORE_CSV").substringBefore("if (requestCode == EXPORT_CSV")
+        assertTrue(blocks(restore, "Background.io.execute").any {
+            val work = restore.substring(it)
+            work.contains("withLocalRestoreFile(app.cacheDir") &&
+                work.contains("BackupStreams.readMaybeGzip(copy.inputStream(), store::importCsv)")
+        })
+
+        val cache = files.newFolder()
+        var closed = false
+        val input = object : java.io.ByteArrayInputStream("sample csv".toByteArray()) {
+            override fun close() { closed = true }
+        }
+        val restored = withLocalRestoreFile(cache, { input }) { copy ->
+            assertTrue(closed)
+            assertEquals(cache, copy.parentFile)
+            copy.readText()
+        }
+        assertEquals("sample csv", restored)
+        assertTrue(cache.listFiles()!!.isEmpty())
+    }
+
+    @Test fun csvRestoreCopyAndImportErrorsCleanUpAndCopyErrorNeverImports() {
+        val cache = files.newFolder()
+        val broken = object : InputStream() {
+            private var remaining = 3
+            override fun read(): Int {
+                if (remaining-- > 0) return 42
+                throw IOException("provider read failed")
+            }
+        }
+        val copyError = assertThrows(IOException::class.java) {
+            withLocalRestoreFile(cache, { broken }) { fail("A partial copy must never be imported") }
+        }
+        assertEquals("provider read failed", copyError.message)
+        assertTrue(cache.listFiles()!!.isEmpty())
+
+        val importError = assertThrows(IOException::class.java) {
+            withLocalRestoreFile(cache, { "sample csv".byteInputStream() }) { copy ->
+                assertEquals("sample csv", copy.readText())
+                throw IOException("import failed")
+            }
+        }
+        assertEquals("import failed", importError.message)
+        assertTrue(cache.listFiles()!!.isEmpty())
+    }
+
+    @Test fun privateAppsFailedWriteLeavesTheCompletePreviousList() {
+        val dir = files.newFolder()
+        val list = File(dir, "private_apps.txt")
+        val old = "test.package.one\ntest.package.two\n"
+        list.writeText(old)
+
+        assertThrows(IOException::class.java) {
+            writePrivateAppsAtomically(list) { out ->
+                out.write("test.package.one\n".toByteArray())
+                assertEquals(old, list.readText())
+                throw IOException("short write")
+            }
+        }
+        assertEquals(old, list.readText())
+        assertEquals(listOf(list), dir.listFiles()!!.toList())
+
+        val updated = old + "test.package.three\n"
+        writePrivateAppsAtomically(list) { it.write(updated.toByteArray()) }
+        assertEquals(updated, list.readText())
+        assertEquals(listOf(list), dir.listFiles()!!.toList())
+    }
+
+    @Test fun privacyUpdatesAreQueuedBeforeTheStatsRefresh() {
+        val usage = source("DrainAnalysis.kt")
+        val hide = usage.substringAfter("fun hideApps(").substringBefore("fun unhideAll(")
+        assertTrue(blocks(hide, "Background.io.execute").any {
+            hide.substring(it).contains("writePrivateAppsAtomically(")
+        })
+        val stats = source("StatsActivity.kt")
+        val render = stats.substringAfter("private fun render(").substringBefore("\n    private fun ")
+        assertTrue(render.contains("Background.io.execute"))
+    }
+
+    @Test fun versionStampDisablesGradleConfigurationCache() {
+        val file = listOf(File("../gradle.properties"), File("gradle.properties")).first { it.isFile }
+        val props = Properties().apply { file.inputStream().use { load(it) } }
+        assertEquals("false", props.getProperty("org.gradle.configuration-cache"))
+    }
+
+    @Test fun homeLifeWindowUsesEightWeeksWhenFourStretchesFit() {
+        val stretches = HomeHistory.life(history(1, 2, 3, 4), gaps, weekOf(now), ::weekOf).stretches
+        assertEquals(4, stretches.size)
+        assertEquals(8, HomeHistory.lifeWindowWeeks(stretches))
+    }
+
+    @Test fun homeLifeWindowWidensWhenThereAreFewerThanFourStretches() {
+        val stretches = HomeHistory.life(history(1, 2, 3), gaps, weekOf(now), ::weekOf).stretches
+        assertEquals(3, stretches.size)
+        assertEquals(26, HomeHistory.lifeWindowWeeks(stretches))
+        assertEquals(26, HomeHistory.lifeWindowWeeks(emptyList()))
+    }
+
+    @Test fun homeLifeDisplayMatchesFullHistoryOnDenseAndSparseFixtures() {
+        for (readings in listOf(history(0, 1, 2, 3, 4, 5, 10, 18), history(0, 1, 2, 10, 18))) {
+            fun life(weeks: Int) = HomeHistory.life(readings.filter { it.timeMs >= now - weeks * week },
+                gaps, weekOf(now), ::weekOf)
+            val actual = life(HomeHistory.lifeWindowWeeks(life(8).stretches))
+            val old = life(26)
+            assertEquals(old.stretches.takeLast(4), actual.stretches.takeLast(4))
+            assertEquals(old.weeks, actual.weeks)
+            assertEquals(old.capacityMah, actual.capacityMah)
+            assertEquals(4000.0, actual.capacityMah!!, 1e-9)
+        }
+    }
+
+    private val hour = 3_600_000L
+    private val week = 168 * hour
+    private val now = 30 * week + 8 * hour
+    private val gaps = GapLimits(2 * hour, 8 * hour)
+
+    private fun weekOf(timeMs: Long) = timeMs / week * week
+
+    private fun history(vararg weeksAgo: Int): List<Reading> = weeksAgo.sortedDescending().flatMap { offset ->
+        (0..4).map { h ->
+            val percent = 80 - 5 * h
+            Reading("phone", weekOf(now) - offset * week + h * hour, percent, false, "test",
+                remainingUah = percent * 40_000)
+        }
+    }
+
+    private fun source(name: String): String {
+        val relative = "src/main/java/com/batterylab/personal/$name"
+        return listOf(File(relative), File("app/$relative")).first { it.isFile }.readText()
+    }
+
+    private fun blocks(source: String, call: String): List<IntRange> =
+        Regex(Regex.escape(call) + """\s*\{""").findAll(source).map { match ->
+            val start = match.range.last
+            var depth = 1
+            var end = start
+            while (depth > 0 && ++end < source.length) {
+                when (source[end]) {
+                    '{' -> depth++
+                    '}' -> depth--
+                }
+            }
+            assertEquals("Unclosed $call", 0, depth)
+            start..end
+        }.toList()
+
+    @Test fun onTimeSnapshotsAreSavedEvenWhenTheWorkerIsBusyPastTheDeadline() {
+        val plug = PowerQueue(connected = true)
+        plug.sample = 2
+        plug.now += 3_500
+        plug.timers.remove(100_000L + 3_500)!!.invoke()
+        plug.now += 6_000
+        plug.timers.remove(100_000L + PowerReceiverAsync.DEADLINE_MS)!!.invoke()
+        assertEquals(1, plug.finishes)
+        plug.drain()
+        assertEquals(listOf("plug" to 1, "plug_settled" to 2), plug.saved)
+        assertEquals(1, plug.finishes)
+    }
+}

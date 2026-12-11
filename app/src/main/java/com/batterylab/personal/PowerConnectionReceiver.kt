@@ -22,30 +22,34 @@ class PowerConnectionReceiver : BroadcastReceiver() {
         }
         val app = context.applicationContext
         val pending = goAsync()
-        PowerReceiverAsync.run(
+        PowerReceiverAsync.runWithSnapshot(
             connected = connected,
             // Android 14+ can deliver cached broadcasts late. Do not label the current reading
             // with a plug state that is already known to be wrong.
             isCurrent = { PlugEvent.stillCurrent(connected, PhoneBattery.isPlugged(app)) },
-            read = { trigger ->
-                if (trigger != "plug_settled" || PhoneBattery.isPlugged(app) != false) record(app, trigger)
-            },
+            snapshot = { trigger -> snapshot(app, trigger) },
             logLate = {
                 try { BatteryStore.get(app).logProbe("power", "Skipped a late ${if (connected) "plug" else "unplug"} event") } catch (_: Throwable) { }
             },
             finish = { pending.finish() },
             postToIo = { Background.io.execute(it) },
             postDelayed = { delayMs, block -> Background.onMainDelayed(delayMs, block) },
-            // Same clock as Handler.postDelayed, so the 3.5 s and 6 s checks agree with the timers.
+            // Same clock as Handler.postDelayed, so the checks agree with the timers.
             now = { SystemClock.uptimeMillis() },
         )
     }
 
-    private fun record(context: Context, trigger: String) {
-        try {
-            PhoneBattery.read(context, trigger)?.let(BatteryStore.get(context)::append)
-        } catch (e: Throwable) {
-            try { BatteryStore.get(context).logProbe("power", "Plug read failed: ${e.javaClass.simpleName}") } catch (_: Throwable) { }
+    private fun snapshot(context: Context, trigger: String): () -> Unit {
+        val reading = runCatching {
+            if (trigger == "plug_settled" && PhoneBattery.isPlugged(context) == false) null
+            else PhoneBattery.read(context, trigger)
+        }
+        return {
+            try {
+                reading.getOrThrow()?.let { BatteryStore.get(context).append(it) }
+            } catch (e: Throwable) {
+                try { BatteryStore.get(context).logProbe("power", "Plug read or save failed: ${e.javaClass.simpleName}") } catch (_: Throwable) { }
+            }
         }
     }
 
@@ -84,6 +88,7 @@ internal object PowerReceiverAsync {
     /** A settled read that hasn't started by then is skipped, leaving its save time before the limit. */
     internal const val SETTLED_START_CUTOFF_MS = 6_000L
 
+    /** Combined worker reads still need time to take the reading before the deadline. */
     fun run(
         connected: Boolean,
         isCurrent: () -> Boolean,
@@ -93,6 +98,21 @@ internal object PowerReceiverAsync {
         postToIo: (() -> Unit) -> Unit,
         postDelayed: (Long, () -> Unit) -> Unit,
         now: () -> Long,
+    ) = runWithSnapshot(connected, isCurrent, { trigger -> { read(trigger) } }, logLate, finish,
+        postToIo, postDelayed, now, settledSaveCutoffMs = SETTLED_START_CUTOFF_MS, saveAfterDeadline = false)
+
+    fun runWithSnapshot(
+        connected: Boolean,
+        isCurrent: () -> Boolean,
+        snapshot: (String) -> (() -> Unit),
+        logLate: () -> Unit,
+        finish: () -> Unit,
+        postToIo: (() -> Unit) -> Unit,
+        postDelayed: (Long, () -> Unit) -> Unit,
+        now: () -> Long,
+        settledSaveCutoffMs: Long = DEADLINE_MS,
+        /** A snapshot was taken on time, so a busy worker saves it late rather than dropping it. */
+        saveAfterDeadline: Boolean = true,
     ) {
         val state = AtomicInteger(WAITING)
         fun finishOnce() {
@@ -107,35 +127,33 @@ internal object PowerReceiverAsync {
 
         guarded {
             val startedAt = now()
-            // Every path gets the cap, so a stuck I/O thread can't hold the broadcast past
-            // Android's limit. This callback runs on main, not behind a possibly busy I/O queue.
-            // This includes a settled read still saving. That save is best-effort: once the
-            // broadcast is finished nothing holds the process (the receiver is registered from a
-            // job or app start, not a foreground service), so if Android reclaims it in that moment
-            // the one settled reading is lost. The read starts by SETTLED_START_CUTOFF_MS and a
-            // save takes milliseconds, so this is rare.
-            postDelayed((DEADLINE_MS - (now() - startedAt)).coerceAtLeast(0)) { finishOnce() }
-            if (!isCurrent()) {
-                postToIo { try { logLate() } finally { finishOnce() } }
-                return@guarded
-            }
-            postToIo {
-                guarded {
-                    if (state.get() != FINISHED) read(if (connected) "plug" else "unplug")
-                    if (!connected) finishOnce()
+            fun queueSave(save: () -> Unit, finishAfter: Boolean, cutoffMs: Long = DEADLINE_MS) {
+                postToIo {
+                    guarded {
+                        if (saveAfterDeadline || (state.get() != FINISHED && now() - startedAt < cutoffMs)) save()
+                        if (finishAfter) finishOnce()
+                    }
                 }
             }
+            // Every path gets the cap, so a stuck I/O thread can't hold the broadcast past
+            // Android's limit. This callback runs on main, not behind a possibly busy I/O queue.
+            // A save that already started can still complete after the cap if the process lives.
+            postDelayed((DEADLINE_MS - (now() - startedAt)).coerceAtLeast(0)) { finishOnce() }
+            if (!isCurrent()) {
+                queueSave(logLate, finishAfter = true)
+                return@guarded
+            }
+            queueSave(snapshot(if (connected) "plug" else "unplug"), finishAfter = !connected)
             if (connected && state.get() != FINISHED) {
                 postDelayed((3_500 - (now() - startedAt)).coerceAtLeast(0)) {
                     guarded {
-                        if (state.get() == WAITING) postToIo {
-                            try {
-                                // Check on the worker too: the delayed callback may have queued
-                                // this read on time, but the single I/O thread can still be busy.
-                                if (now() - startedAt < SETTLED_START_CUTOFF_MS && state.compareAndSet(WAITING, SETTLED_STARTED)) {
-                                    read("plug_settled")
-                                }
-                            } finally { finishOnce() }
+                        if (state.compareAndSet(WAITING, SETTLED_STARTED)) {
+                            val elapsed = now() - startedAt
+                            when {
+                                elapsed >= DEADLINE_MS -> finishOnce()
+                                elapsed >= SETTLED_START_CUTOFF_MS -> queueSave({}, finishAfter = true)
+                                else -> queueSave(snapshot("plug_settled"), finishAfter = true, cutoffMs = settledSaveCutoffMs)
+                            }
                         }
                     }
                 }

@@ -26,6 +26,8 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import java.io.File
+import java.io.InputStream
 import kotlin.math.roundToInt
 import java.util.Locale
 
@@ -35,7 +37,7 @@ import java.util.Locale
  * mid-read still blocks a second start until the first one settles. Each start keeps its own value
  * as a token: only the start that set it may clear it.
  */
-private var testStartingSinceMs = 0L
+@Volatile private var testStartingSinceMs = 0L
 
 /** The monitoring setting from before the pending start switched it off, for a start that takes over. */
 private var testStartingWasMonitoring = false
@@ -46,11 +48,21 @@ private fun saveProbe(store: BatteryStore, source: String, message: String) {
     }
 }
 
+/** Finishes and closes the provider read before starting a restore from the cached copy. */
+internal fun <T> withLocalRestoreFile(cacheDir: File, open: () -> InputStream, restore: (File) -> T): T {
+    val copy = File.createTempFile("battery-restore-", ".csv", cacheDir)
+    try {
+        open().use { input -> copy.outputStream().use { input.copyTo(it) } }
+        return restore(copy)
+    } finally {
+        copy.delete()
+    }
+}
+
 class MainActivity : StyledActivity() {
     private lateinit var store: BatteryStore
     private var reader: RingReader? = null
     private var labOpen = false
-    private val HISTORY_WEEKS = 26
     private val TAG = "BatteryLabMain"
     @Volatile private var renderGeneration = 0
     private val REQUEST_BLUETOOTH = 108
@@ -155,8 +167,20 @@ class MainActivity : StyledActivity() {
         val gaps = PollScheduler.gapLimits(app)
         val interval = PollScheduler.intervalMinutes(app)
         val missing = SamsungWidgetSource.missingDevices(app)
-        val boards = devices.map { (id, _) ->
-            val history = store.recent(id, 1000)
+        val thisWeek = weekStart(now)
+        val histories = devices.map { (id, _) ->
+            val recent = store.since(id, now - HomeHistory.RECENT_WEEKS * 7 * 86_400_000L)
+            val life = HomeHistory.life(recent, gaps, thisWeek, ::weekStart)
+            val weeks = HomeHistory.lifeWindowWeeks(life.stretches)
+            if (weeks == HomeHistory.RECENT_WEEKS) recent to life else {
+                val full = store.since(id, now - weeks * 7 * 86_400_000L)
+                full to HomeHistory.life(full, gaps, thisWeek, ::weekStart)
+            }
+        }
+        val boards = devices.mapIndexed { index, (id, _) ->
+            val readings = histories[index].first
+            // since() and recent() share the same order, including readings with equal timestamps.
+            val history = if (readings.size >= 1000) readings.takeLast(1000) else store.recent(id, 1000)
             val last = DeviceCard.shown(history)
             val other = when {
                 last == null -> null
@@ -168,10 +192,9 @@ class MainActivity : StyledActivity() {
                 else maxOf(45 * 60_000L, 3L * interval * 60_000L)
             HomeHistory.board(history, other, now, staleAfter, id in missing, gaps)
         }
-        val series = devices.map { (id, _) -> store.since(id, now - 48 * 3_600_000L) }
-        val units = HonestyAuditor.currentUnitsPerMa(store.since("phone", now - 7 * 86_400_000L), gaps)
-        val life = devices.map { (id, _) -> HomeHistory.life(store.since(id, now - HISTORY_WEEKS * 7 * 86_400_000L),
-            gaps, weekStart(now), ::weekStart) }
+        val series = histories.map { (readings, _) -> readings.dropWhile { it.timeMs < now - 48 * 3_600_000L } }
+        val units = HonestyAuditor.currentUnitsPerMa(histories.first().first.dropWhile { it.timeMs < now - 7 * 86_400_000L }, gaps)
+        val life = histories.map { it.second }
         val runs = if (includeLab) store.experiments(40).filter { it.device == ringId } else emptyList()
         val results = HomeHistory.experiments(runs, if (runs.isEmpty()) emptyList() else store.since(ringId, runs.minOf { it.startMs }))
         return Loaded(devices, ringAddress, boards, series, units, life,
@@ -331,23 +354,32 @@ class MainActivity : StyledActivity() {
                 "The default is OFF to avoid influencing your battery tests.", 13f, quiet))
             button("Choose paired Ring") { chooseRing() }
             button("Read Ring battery now") {
-                if (!ExperimentEndpoint.bleAllowed(store.activeExperiment()?.mode)) {
-                    toast("This test keeps Ring Bluetooth off. Use the widget or enter the % manually.")
-                    return@button
+                Background.io.execute {
+                    val allowed = ExperimentEndpoint.bleAllowed(store.activeExperiment()?.mode)
+                    Background.onMain {
+                        if (isDestroyed || isFinishing) return@onMain
+                        if (allowed) readRing { }
+                        else toast("This test keeps Ring Bluetooth off. Use the widget or enter the % manually.")
+                    }
                 }
-                readRing { }
             }
             button("Enter Ring % manually") { manualReading() }
             button(if (l.ringEnabled) "Stop Ring monitoring"
                 else "Enable Ring monitoring (every ${PollScheduler.intervalLabel(l.interval)})") {
                 if (ringAddress == null) { toast("Choose your Ring first"); return@button }
-                if (!ExperimentEndpoint.monitoringSwitchAllowed(store.activeExperiment()?.mode)) {
-                    toast("Finish the current test before changing Ring monitoring")
-                    return@button
+                val app = applicationContext
+                Background.io.execute {
+                    val changed = synchronized(PollScheduler.experimentLock) {
+                        ExperimentEndpoint.monitoringSwitchAllowed(store.activeExperiment()?.mode).also { allowed ->
+                            if (allowed) PollScheduler.setRingEnabled(app, !PollScheduler.ringEnabled(app))
+                        }
+                    }
+                    Background.onMain {
+                        if (isDestroyed || isFinishing) return@onMain
+                        if (changed) render()
+                        else toast("Finish the current test before changing Ring monitoring")
+                    }
                 }
-                PollScheduler.setRingEnabled(this@MainActivity,
-                    !PollScheduler.ringEnabled(this@MainActivity))
-                render()
             }
             val event = l.event
             if (event != null) addView(label("Last BLE diagnostic: $event", 12f, quiet))
@@ -361,8 +393,8 @@ class MainActivity : StyledActivity() {
                     "started ${BatteryStore.format(active.startMs)} at ${active.startPct}%", 14f, ink, true))
                 addView(label("Elapsed: ${f((System.currentTimeMillis() - active.startMs) / 3_600_000.0)}h · Target 12h · " +
                     "set aside without a result after ${ExperimentEndpoint.MAX_RUN_MS / 3_600_000L}h", 13f, quiet))
-                button("Finish active test") { finishTest() }
-                button("Abandon test (no result)") { abandonTest() }
+                button("Finish active test") { finishTest(active.id) }
+                button("Abandon test (no result)") { abandon(active.id) }
             } else {
                 button("Start 12h baseline · monitoring OFF") { startTest("baseline") }
                 button("Start 12h monitored · monitoring ON") { startTest("monitoring") }
@@ -815,13 +847,22 @@ class MainActivity : StyledActivity() {
         }.toTypedArray()
         AlertDialog.Builder(this).setTitle("Choose your already-paired Galaxy Ring")
             .setItems(names) { _, which ->
-                if (store.activeExperiment() != null) {
-                    toast("Finish the current experiment before changing Ring")
-                    return@setItems
+                val app = applicationContext
+                val address = ringFirst[which].address
+                Background.io.execute {
+                    val changed = synchronized(PollScheduler.experimentLock) {
+                        if (store.activeExperiment() != null) false else {
+                            PollScheduler.setRingEnabled(app, false)
+                            PollScheduler.prefs(app).edit().putString(PollScheduler.RING_ADDRESS, address).apply()
+                            true
+                        }
+                    }
+                    Background.onMain {
+                        if (isDestroyed || isFinishing) return@onMain
+                        if (changed) render()
+                        else toast("Finish the current experiment before changing Ring")
+                    }
                 }
-                PollScheduler.setRingEnabled(this, false)
-                PollScheduler.prefs(this).edit().putString(PollScheduler.RING_ADDRESS, ringFirst[which].address).apply()
-                render()
             }.setNegativeButton("Cancel", null).show()
     }
 
@@ -896,6 +937,7 @@ class MainActivity : StyledActivity() {
      * manual entry, then BLE, which only the monitoring arm may use.
      */
     private fun freshRingReading(mode: String, failed: () -> Unit = {}, current: () -> Boolean = { true },
+                                 currentForLookup: () -> Boolean = { true },
                                  next: (Reading) -> Unit) {
         refreshWidget()
         val app = applicationContext
@@ -903,6 +945,7 @@ class MainActivity : StyledActivity() {
         val store = store
         // The widget save and any pending manual entry are already ahead of this lookup.
         Background.io.execute {
+            if (!currentForLookup()) return@execute
             val choice = try {
                 val widgetRing = snapshot?.slots?.firstOrNull {
                     SamsungWidgetSource.labelFor(app, it.fingerprint) == SamsungWidgetSource.LABEL_RING
@@ -926,107 +969,157 @@ class MainActivity : StyledActivity() {
     }
 
     private fun startTest(mode: String) {
-        if (store.activeExperiment() != null) { toast("Finish current test first"); return }
-        val now = android.os.SystemClock.elapsedRealtime()
-        if (ExperimentEndpoint.startPending(testStartingSinceMs, now)) { toast("A test is already starting"); return }
-        if (mode == "monitoring" && PollScheduler.ringAddress(this) == null) {
-            toast("A monitored test polls the Ring over BLE. Choose your paired Ring first.")
-            return
-        }
-        // Monitoring pauses during the start reading. If no test starts (refused, BLE failure, or
-        // the screen rotating or closing mid-read), it goes back to how it was.
         val app = applicationContext
-        // One start at a time: a second tap while a Bluetooth start reading is in flight would start
-        // a test first, and this one would then hit "Finish the existing experiment first".
-        val attempt = now
-        val wasMonitoring = synchronized(PollScheduler.experimentLock) {
-            ExperimentEndpoint.monitoringBeforeStart(testStartingSinceMs, testStartingWasMonitoring,
-                PollScheduler.ringEnabled(app)).also {
-                testStartingWasMonitoring = it
-                testStartingSinceMs = attempt
-                PollScheduler.setRingEnabled(app, false)
-            }
-        }
-        freshRingReading(mode, failed = {
-            // Only this start's own setup is undone: if a newer start took over, the setting is its.
-            synchronized(PollScheduler.experimentLock) {
-                if (testStartingSinceMs == attempt) {
-                    testStartingSinceMs = 0L
-                    PollScheduler.setRingEnabled(app, wasMonitoring)
-                }
-            }
-        }, current = { synchronized(PollScheduler.experimentLock) { testStartingSinceMs == attempt } }) { reading ->
-            // A restore can still add a running test while the reading is in flight. That test
-            // doesn't change the monitoring setting, so put it back and start nothing.
-            val started = synchronized(PollScheduler.experimentLock) {
-                val mine = testStartingSinceMs == attempt
-                if (mine) testStartingSinceMs = 0L
-                when {
-                    !mine -> null
-                    store.activeExperiment() != null -> { PollScheduler.setRingEnabled(app, wasMonitoring); false }
-                    else -> {
-                        store.startExperiment(reading.device, mode, reading)
-                        PollScheduler.setRingBeforeTest(app, wasMonitoring)
-                        PollScheduler.setRingEnabled(app, mode == "monitoring")
-                        true
+        Background.io.execute {
+            if (isDestroyed || isFinishing) return@execute
+            val now = android.os.SystemClock.elapsedRealtime()
+            val attempt = maxOf(now, testStartingSinceMs + 1)
+            val current = { synchronized(PollScheduler.experimentLock) { testStartingSinceMs == attempt } }
+            val refusal = try {
+                synchronized(PollScheduler.experimentLock) {
+                    when {
+                        store.activeExperiment() != null -> "Finish current test first"
+                        ExperimentEndpoint.startPending(testStartingSinceMs, now) -> "A test is already starting"
+                        mode == "monitoring" && PollScheduler.ringAddress(app) == null ->
+                            "A monitored test polls the Ring over BLE. Choose your paired Ring first."
+                        else -> {
+                            // A replacement inherits the original monitoring setting.
+                            testStartingWasMonitoring = ExperimentEndpoint.monitoringBeforeStart(testStartingSinceMs,
+                                testStartingWasMonitoring, PollScheduler.ringEnabled(app))
+                            testStartingSinceMs = attempt
+                            PollScheduler.setRingEnabled(app, false)
+                            null
+                        }
                     }
                 }
+            } catch (e: Exception) {
+                cancelTestStart(attempt)
+                "Couldn't start the test. Try again in a moment."
             }
-            toast(when (started) {
-                true -> "${modeName(mode)} test started at ${reading.percent}%"
-                false -> "Another test is already running, so this one didn't start"
-                null -> "This start took too long and a newer one replaced it"
-            })
-            render()
+            Background.onMain {
+                if (refusal != null) {
+                    if (!isDestroyed && !isFinishing) toast(refusal)
+                } else continueTestStart(mode, attempt, current)
+            }
         }
     }
 
-    private fun finishTest() {
-        val experiment = store.activeExperiment() ?: return
+    /** Called on the worker. Only the attempt that owns the token can undo its setup. */
+    private fun cancelTestStart(attempt: Long) {
+        synchronized(PollScheduler.experimentLock) {
+            if (testStartingSinceMs == attempt) {
+                testStartingSinceMs = 0L
+                PollScheduler.setRingEnabled(applicationContext, testStartingWasMonitoring)
+            }
+        }
+    }
+
+    private fun continueTestStart(mode: String, attempt: Long, currentForLookup: () -> Boolean) {
+        val failed = { Background.io.execute { cancelTestStart(attempt) } }
+        if (isDestroyed || isFinishing) { failed(); return }
+        if (testStartingSinceMs != attempt) return
+        val app = applicationContext
+        freshRingReading(mode, failed = failed, current = { testStartingSinceMs == attempt },
+            currentForLookup = currentForLookup) { reading ->
+            Background.io.execute {
+                val message = try {
+                    synchronized(PollScheduler.experimentLock) {
+                        when {
+                            testStartingSinceMs != attempt -> "This start took too long and a newer one replaced it"
+                            // A restore may have brought in a running test during the endpoint read.
+                            store.activeExperiment() != null -> {
+                                cancelTestStart(attempt)
+                                "Another test is already running, so this one didn't start"
+                            }
+                            else -> {
+                                store.startExperiment(reading.device, mode, reading)
+                                testStartingSinceMs = 0L
+                                PollScheduler.setRingBeforeTest(app, testStartingWasMonitoring)
+                                PollScheduler.setRingEnabled(app, mode == "monitoring")
+                                "${modeName(mode)} test started at ${reading.percent}%"
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    cancelTestStart(attempt)
+                    "Couldn't start the test. Try again in a moment."
+                }
+                showExperimentResult(message)
+            }
+        }
+    }
+
+    private fun finishTest(id: Long) {
+        Background.io.execute {
+            val experiment = try { store.activeExperiment()?.takeIf { it.id == id } } catch (e: Exception) {
+                showExperimentResult("Couldn't read the stored test. Try again in a moment.")
+                return@execute
+            }
+            Background.onMain {
+                if (isDestroyed || isFinishing) return@onMain
+                if (experiment == null) render() else finishTest(experiment)
+            }
+        }
+    }
+
+    private fun finishTest(experiment: Experiment) {
         if (PollScheduler.ringDeviceId(this) != experiment.device) {
             toast("Original Ring no longer selected")
             return
         }
-        // A test past the cap is set aside, as the screen says, rather than counted.
+        // Monitoring stays as it was until the final reading has been saved.
         if (ExperimentEndpoint.pastCap(experiment.startMs, System.currentTimeMillis())) { setAsideOverdue(experiment); return }
-        // Monitoring is switched off only once the final reading is saved; if the read fails the
-        // test and its settings stay exactly as they were.
+        val app = applicationContext
         freshRingReading(experiment.mode) { reading ->
             // The reading may arrive late: check again, and finish only the test that asked for it.
             if (ExperimentEndpoint.pastCap(experiment.startMs, System.currentTimeMillis())) { setAsideOverdue(experiment); return@freshRingReading }
-            val finished = synchronized(PollScheduler.experimentLock) {
-                store.finishExperiment(experiment.id, reading).also { done ->
-                    if (done) { PollScheduler.setRingEnabled(this, false); PollScheduler.setRingBeforeTest(this, null) }
-                }
+            Background.io.execute {
+                val message = try {
+                    val finished = synchronized(PollScheduler.experimentLock) {
+                        store.finishExperiment(experiment.id, reading).also { done ->
+                            if (done) { PollScheduler.setRingEnabled(app, false); PollScheduler.setRingBeforeTest(app, null) }
+                        }
+                    }
+                    if (finished) "Experiment finished" else "That test is no longer running; nothing saved"
+                } catch (e: Exception) { "Couldn't finish the test. Try again in a moment." }
+                showExperimentResult(message)
             }
-            toast(if (finished) "Experiment finished" else "That test is no longer running; nothing saved")
-            render()
         }
     }
 
-    private fun setAsideOverdue(experiment: Experiment) {
-        abandon(experiment, "Ran past ${ExperimentEndpoint.MAX_RUN_MS / 3_600_000L} hours before Finish")
-        toast("This test ran past ${ExperimentEndpoint.MAX_RUN_MS / 3_600_000L} hours, so it was set aside without a result")
-        render()
+    private fun setAsideOverdue(experiment: Experiment) = abandon(experiment.id, overdue = experiment)
+
+    /** Ends the requested test without a result and restores the previous monitoring setting. */
+    private fun abandon(id: Long, overdue: Experiment? = null) {
+        val app = applicationContext
+        val maxHours = ExperimentEndpoint.MAX_RUN_MS / 3_600_000L
+        Background.io.execute {
+            val message = try {
+                synchronized(PollScheduler.experimentLock) {
+                    val experiment = overdue ?: store.activeExperiment()?.takeIf { it.id == id }
+                    val reason = if (overdue == null) "Abandoned by hand" else "Ran past $maxHours hours before Finish"
+                    when {
+                        experiment == null -> null // The background job already set it aside.
+                        !store.abandonExperiment(experiment.id, reason) -> "That test is no longer running"
+                        else -> {
+                            PollScheduler.setRingEnabled(app, ExperimentEndpoint.monitoringAfterAbandon(experiment.mode,
+                                PollScheduler.ringEnabled(app), PollScheduler.ringBeforeTest(app), byUser = true))
+                            PollScheduler.setRingBeforeTest(app, null)
+                            if (overdue == null) "Test abandoned; it won't count"
+                            else "This test ran past $maxHours hours, so it was set aside without a result"
+                        }
+                    }
+                }
+            } catch (e: Exception) { "Couldn't set aside the test. Try again in a moment." }
+            showExperimentResult(message)
+        }
     }
 
-    /** Ends the running test without a result, for when its finish can't be read (Ring dead or away). */
-    private fun abandonTest() {
-        val experiment = store.activeExperiment()
-        // The background job may already have set it aside: show the Start buttons again.
-        if (experiment == null) { render(); return }
-        toast(if (abandon(experiment, "Abandoned by hand")) "Test abandoned; it won't count" else "That test is no longer running")
-        render()
-    }
-
-    /** Removes [experiment] if it is still running and restores monitoring as the user would expect. */
-    private fun abandon(experiment: Experiment, reason: String): Boolean {
-        synchronized(PollScheduler.experimentLock) {
-            if (!store.abandonExperiment(experiment.id, reason)) return false
-            PollScheduler.setRingEnabled(this, ExperimentEndpoint.monitoringAfterAbandon(experiment.mode,
-                PollScheduler.ringEnabled(this), PollScheduler.ringBeforeTest(this), byUser = true))
-            PollScheduler.setRingBeforeTest(this, null)
-            return true
+    private fun showExperimentResult(message: String?) {
+        Background.onMain {
+            if (isDestroyed || isFinishing) return@onMain
+            if (message != null) toast(message)
+            render()
         }
     }
 
@@ -1080,8 +1173,11 @@ class MainActivity : StyledActivity() {
             toast("Restoring\u2026")
             Background.io.execute {
                 val message = try {
-                    val raw = app.contentResolver.openInputStream(uri) ?: error("the file couldn't be opened")
-                    val (rows, tests) = BackupStreams.readMaybeGzip(raw, store::importCsv)
+                    val (rows, tests) = withLocalRestoreFile(app.cacheDir, open = {
+                        app.contentResolver.openInputStream(uri) ?: error("the file couldn't be opened")
+                    }) { copy ->
+                        BackupStreams.readMaybeGzip(copy.inputStream(), store::importCsv)
+                    }
                     PollScheduler.afterImport(app, store)
                     "Restored $rows readings and $tests tests (duplicates skipped)"
                 } catch (e: Exception) { "Restore failed: ${e.message ?: e.javaClass.simpleName}" }

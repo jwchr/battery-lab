@@ -2,6 +2,12 @@ package com.batterylab.personal
 
 /** Pure history analysis for the Home snapshot; no views, clocks, storage or radios. */
 internal object HomeHistory {
+    const val RECENT_WEEKS = 8
+    private const val FULL_WEEKS = 26
+
+    fun lifeWindowWeeks(stretches: List<DischargeStretch>): Int =
+        if (stretches.size >= 4) RECENT_WEEKS else FULL_WEEKS
+
     data class Life(val stretches: List<DischargeStretch>, val weeks: List<WeeklyRuntime>, val capacityMah: Double?)
     data class Board(val recent: List<Reading>, val last: Reading?, val fresh: Boolean,
                      val projection: RuntimeEstimate?, val historyRate: Double?, val other: Reading?)

@@ -5,8 +5,26 @@ import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.os.Process
+import java.io.File
+import java.io.OutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import kotlin.math.max
 import kotlin.math.min
+
+/** Keep the previous private list readable until its replacement is fully written. */
+internal fun writePrivateAppsAtomically(file: File, write: (OutputStream) -> Unit) {
+    val temp = File.createTempFile("private-apps-", ".tmp", file.parentFile)
+    try {
+        temp.outputStream().use { out ->
+            write(out)
+            out.fd.sync()
+        }
+        Files.move(temp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE)
+    } finally {
+        temp.delete()
+    }
+}
 
 /** A stretch of time, [startMs] inclusive to [endMs] exclusive. */
 data class Span(val startMs: Long, val endMs: Long) {
@@ -402,11 +420,24 @@ object UsageSource {
     fun hiddenCount(context: Context): Int? = privateApps(context)?.size
 
     fun hideApps(context: Context, packages: Collection<String>) {
-        val current = privateApps(context) ?: return
-        java.io.File(context.filesDir, PRIVATE_APPS_FILE).writeText((current + packages).joinToString("\n") + "\n")
+        val app = context.applicationContext
+        val selected = packages.toList()
+        Background.io.execute {
+            val current = privateApps(app) ?: return@execute
+            try {
+                writePrivateAppsAtomically(File(app.filesDir, PRIVATE_APPS_FILE)) { out ->
+                    out.write(((current + selected).joinToString("\n") + "\n").toByteArray())
+                }
+            } catch (e: Exception) {
+                android.util.Log.w("BatteryLabUsage", "Private app list save failed: ${e.javaClass.simpleName}")
+            }
+        }
     }
 
-    fun unhideAll(context: Context) { java.io.File(context.filesDir, PRIVATE_APPS_FILE).delete() }
+    fun unhideAll(context: Context) {
+        val app = context.applicationContext
+        Background.io.execute { File(app.filesDir, PRIVATE_APPS_FILE).delete() }
+    }
 
     const val PRIVATE_APPS_FILE = "private_apps.txt"
     // UsageEvents.Event constants (API 29+), named here so older SDK stubs aren't needed.

@@ -40,6 +40,18 @@ import java.util.Locale
 @Volatile private var testStartingSinceMs = 0L
 /** Same timeout as startTest, so a start whose Bluetooth reply never came stops blocking Ring actions. */
 private fun startPendingNow() = ExperimentEndpoint.startPending(testStartingSinceMs, android.os.SystemClock.elapsedRealtime())
+/**
+ * Call under PollScheduler.experimentLock. A start past the timeout is retired here: its token is
+ * cleared and Ring monitoring goes back to how it was, so a late reply can no longer start a test
+ * (its completion checks the token). Returns whether a start is still pending.
+ */
+private fun pendingAfterRetiringExpired(context: android.content.Context): Boolean {
+    if (testStartingSinceMs != 0L && !startPendingNow()) {
+        testStartingSinceMs = 0L
+        PollScheduler.setRingEnabled(context, testStartingWasMonitoring)
+    }
+    return testStartingSinceMs != 0L
+}
 
 /** The monitoring setting from before the pending start switched it off, for a start that takes over. */
 private var testStartingWasMonitoring = false
@@ -362,7 +374,7 @@ class MainActivity : StyledActivity() {
                     // check sets testStartingSinceMs on the worker before its own reading, so the
                     // main-thread recheck below refuses rather than reading during a no-Bluetooth test.
                     val allowed = synchronized(PollScheduler.experimentLock) {
-                        !startPendingNow() && ExperimentEndpoint.bleAllowed(store.activeExperiment()?.mode)
+                        !pendingAfterRetiringExpired(applicationContext) && ExperimentEndpoint.bleAllowed(store.activeExperiment()?.mode)
                     }
                     Background.onMain {
                         if (isDestroyed || isFinishing) return@onMain
@@ -380,7 +392,7 @@ class MainActivity : StyledActivity() {
                 Background.io.execute {
                     // A pending start owns the monitoring setting until it starts or is undone.
                     val changed = synchronized(PollScheduler.experimentLock) {
-                        (!startPendingNow() &&
+                        (!pendingAfterRetiringExpired(app) &&
                             ExperimentEndpoint.monitoringSwitchAllowed(store.activeExperiment()?.mode)).also { allowed ->
                             if (allowed) PollScheduler.setRingEnabled(app, !PollScheduler.ringEnabled(app))
                         }
@@ -863,7 +875,7 @@ class MainActivity : StyledActivity() {
                 Background.io.execute {
                     val changed = synchronized(PollScheduler.experimentLock) {
                         // Also refused while a start is pending, so one test never mixes two Rings.
-                        if (startPendingNow() || store.activeExperiment() != null) false else {
+                        if (pendingAfterRetiringExpired(app) || store.activeExperiment() != null) false else {
                             PollScheduler.setRingEnabled(app, false)
                             PollScheduler.prefs(app).edit().putString(PollScheduler.RING_ADDRESS, address).apply()
                             true

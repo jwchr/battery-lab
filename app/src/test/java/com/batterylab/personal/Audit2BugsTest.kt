@@ -297,16 +297,16 @@ class Audit2BugsTest {
         val home = source("MainActivity.kt")
         val read = home.substringAfter("button(\"Read Ring battery now\")").substringBefore("button(")
         assertTrue(read.contains("synchronized(PollScheduler.experimentLock)"))
-        assertTrue(read.contains("!startPendingNow() && ExperimentEndpoint.bleAllowed("))
+        assertTrue(read.contains("!pendingAfterRetiringExpired(applicationContext) && ExperimentEndpoint.bleAllowed("))
         assertTrue(read.contains("if (allowed && !startPendingNow()) readRing"))
     }
 
     @Test fun ringChoiceAndMonitoringSwitchAreRefusedWhileATestIsStarting() {
         val home = source("MainActivity.kt")
         val choose = home.substringAfter("Choose your already-paired Galaxy Ring").substringBefore("Background.onMain")
-        assertTrue(choose.contains("if (startPendingNow() || store.activeExperiment() != null) false"))
+        assertTrue(choose.contains("if (pendingAfterRetiringExpired(app) || store.activeExperiment() != null) false"))
         val toggle = home.substringAfter("Enable Ring monitoring (every").substringBefore("Background.onMain")
-        assertTrue(toggle.contains("(!startPendingNow() &&"))
+        assertTrue(toggle.contains("(!pendingAfterRetiringExpired(app) &&"))
     }
 
     @Test fun aStartWhoseReplyNeverCameStopsBlockingAfterTheTimeout() {
@@ -315,5 +315,15 @@ class Audit2BugsTest {
         assertFalse(ExperimentEndpoint.startPending(since, since + ExperimentEndpoint.START_PENDING_MS))
         assertTrue(source("MainActivity.kt").contains(
             "private fun startPendingNow() = ExperimentEndpoint.startPending(testStartingSinceMs, android.os.SystemClock.elapsedRealtime())"))
+    }
+
+    @Test fun anExpiredStartIsRetiredBeforeRingActionsReopen() {
+        val helper = source("MainActivity.kt").substringAfter("private fun pendingAfterRetiringExpired(").substringBefore("\n}\n")
+        // The token is cleared, so the late completion (which checks testStartingSinceMs == attempt) can't start a test.
+        assertTrue(helper.contains("if (testStartingSinceMs != 0L && !startPendingNow()) {"))
+        assertTrue(helper.contains("testStartingSinceMs = 0L"))
+        assertTrue(helper.contains("PollScheduler.setRingEnabled(context, testStartingWasMonitoring)"))
+        val start = source("MainActivity.kt").substringAfter("private fun continueTestStart(")
+        assertTrue(start.contains("testStartingSinceMs != attempt ->"))
     }
 }

@@ -137,19 +137,27 @@ object SamsungWidgetSource {
         return WidgetSnapshot(System.currentTimeMillis(), parse(view, includeIcons), phonePercent = PhoneBattery.percentNow(context))
     }
 
-    /** Stores labeled Ring/Watch slots as readings. Phone slots are never stored (Android is authoritative). */
-    // Synchronized: the screen and the background check both save widget reads, and each checks
-    // the last reading before inserting; unsynchronized, both could insert the same value.
+    /** Stores labeled slots, including the widget's phone reading for comparison. */
+    fun record(context: Context, store: BatteryStore, snapshot: WidgetSnapshot, trigger: String = "job"): List<Reading> =
+        withRecording(context, store, snapshot, trigger) { write -> store.writeTransaction { write() } }
+
+    /** Prepares outside SQLite and applies settings after commit, serialized with label edits. */
     @Synchronized
-    fun record(context: Context, store: BatteryStore, snapshot: WidgetSnapshot, trigger: String = "job"): List<Reading> {
-        val saved = mutableListOf<Reading>()
+    internal fun <T> withRecording(context: Context, store: BatteryStore, snapshot: WidgetSnapshot?, trigger: String = "job",
+                                   save: (() -> List<Reading>) -> T): T {
+        if (snapshot == null) return save { emptyList() }
+        val prefs = PollScheduler.prefs(context)
+        val edit = prefs.edit()
+        val labels = labels(context)
+        val recognized = recognizePhoneSlot(context, snapshot, labels)
+        if (recognized) edit.putString(KEY_LABELS, labels.toString())
+        val readings = mutableListOf<Reading>()
         val seen = mutableSetOf<String>()
         val unmatched = mutableListOf<String>()
         val clock = ReadingDetail.clock(context, trigger).copy(elapsedMs = snapshot.elapsedMs)
-        recognizePhoneSlot(context, store, snapshot)
         // Each label goes to its closest slot only. Two slots matching one label (two watches, or a
         // Buds icon close to the Ring's) would otherwise save two values for one device at once.
-        val matches = snapshot.slots.map { match(context, it.fingerprint) }
+        val matches = snapshot.slots.map { match(labels, it.fingerprint) }
         val owner = matches.withIndex().filter { it.value != null }
             .groupBy { it.value!!.first }.mapValues { (_, v) -> v.minByOrNull { it.value!!.second }!!.index }
         for ((i, slot) in snapshot.slots.withIndex()) {
@@ -166,37 +174,39 @@ object SamsungWidgetSource {
             } ?: continue
             // Keep the progress arc's own value next to the number shown, and flag loose icon matches.
             val loose = (m?.second ?: 0) > MATCH_DISTANCE * 3 / 4
-            val reading = Reading(device, snapshot.timeMs, slot.percent, slot.chargingIcon, SOURCE,
+            readings += Reading(device, snapshot.timeMs, slot.percent, slot.chargingIcon, SOURCE,
                 detail = clock.copy(rawExtra = slot.progress?.let { "arc_progress=$it" },
                     qualityFlags = if (loose) QualityFlags.AMBIGUOUS_WIDGET_SLOT else null))
-            val last = store.latestFrom(device, SOURCE)
-            if (last != null && WidgetRepeat.isRecent(last, reading, DUPLICATE_WINDOW_MS)) {
-                saved += last
-                continue
-            }
-            store.append(reading)
-            saved += reading
         }
         // Unlabeled slots (often the phone, which needs no label) are logged only when the set
         // changes, so icon drift shows up without one row per poll.
         val unmatchedKey = unmatched.joinToString(",")
-        val prefs = PollScheduler.prefs(context)
-        if (prefs.getString(KEY_LAST_UNMATCHED, null) != unmatchedKey) {
-            prefs.edit().putString(KEY_LAST_UNMATCHED, unmatchedKey).apply()
-            store.logProbe(SOURCE, "Unlabeled slots now: ${unmatchedKey.ifEmpty { "none" }}")
-        }
+        val unmatchedChanged = prefs.getString(KEY_LAST_UNMATCHED, null) != unmatchedKey
+        if (unmatchedChanged) edit.putString(KEY_LAST_UNMATCHED, unmatchedKey)
         // A labeled device that drops out of the widget (dead, disconnected, icon changed)
         // otherwise leaves only a silent gap in history.
         // Logged when the set of missing devices changes, not on every poll.
-        val known = labels(context).let { json -> json.keys().asSequence().map(json::optString).toSet() }
+        val known = labels.keys().asSequence().map(labels::optString).toSet()
         val missing = listOf(LABEL_RING, LABEL_WATCH).filter { it in known && it !in seen }
         val missingKey = missing.joinToString(",")
-        if (prefs.getString(KEY_LAST_MISSING, null) != missingKey) {
-            prefs.edit().putString(KEY_LAST_MISSING, missingKey).apply()
-            store.logProbe(SOURCE, if (missing.isEmpty()) "All labeled devices back in widget"
+        val missingChanged = prefs.getString(KEY_LAST_MISSING, null) != missingKey
+        if (missingChanged) edit.putString(KEY_LAST_MISSING, missingKey)
+
+        return save {
+            if (recognized) store.logProbe(SOURCE, "Recognized the phone's widget slot; saving it for comparison")
+            val saved = readings.map { reading ->
+                val device = reading.device
+                val last = store.latestFrom(device, SOURCE)
+                if (last != null && WidgetRepeat.isRecent(last, reading, DUPLICATE_WINDOW_MS)) last
+                else reading.also { store.append(it, last) }
+            }
+            if (unmatchedChanged) store.logProbe(SOURCE, "Unlabeled slots now: ${unmatchedKey.ifEmpty { "none" }}")
+            if (missingChanged) store.logProbe(SOURCE, if (missing.isEmpty()) "All labeled devices back in widget"
                 else "${missing.joinToString(" and ")} not in widget (${snapshot.slots.size} slots shown)")
+            saved
+        }.also {
+            if (recognized || unmatchedChanged || missingChanged) edit.apply()
         }
-        return saved
     }
 
     /**
@@ -204,15 +214,14 @@ object SamsungWidgetSource {
      * Android's own percentage (within 1), label that slot's icon as the phone. From then on it is
      * matched by icon, not by number, so later comparisons with Android aren't circular.
      */
-    private fun recognizePhoneSlot(context: Context, store: BatteryStore, snapshot: WidgetSnapshot) {
-        val labels = snapshot.slots.map { labelFor(context, it.fingerprint) }
-        if (LABEL_PHONE in labels(context).let { json -> json.keys().asSequence().map(json::optString).toSet() }) return
-        val android = snapshot.phonePercent ?: PhoneBattery.read(context, "widget_check")?.percent ?: return
-        val candidates = snapshot.slots.filterIndexed { i, s -> labels[i] == null && s.fingerprint != null }
-        val match = candidates.singleOrNull() ?: return
-        if (kotlin.math.abs(match.percent - android) > 1) return
-        setLabel(context, match.fingerprint!!, LABEL_PHONE)
-        store.logProbe(SOURCE, "Recognized the phone's widget slot; saving it for comparison")
+    private fun recognizePhoneSlot(context: Context, snapshot: WidgetSnapshot, labels: JSONObject): Boolean {
+        if (labels.keys().asSequence().any { labels.optString(it) == LABEL_PHONE }) return false
+        val android = snapshot.phonePercent ?: PhoneBattery.read(context, "widget_check")?.percent ?: return false
+        val candidates = snapshot.slots.filter { it.fingerprint != null && match(labels, it.fingerprint) == null }
+        val match = candidates.singleOrNull() ?: return false
+        if (kotlin.math.abs(match.percent - android) > 1) return false
+        putLabel(labels, match.fingerprint!!, LABEL_PHONE)
+        return true
     }
 
     /** Device ids that are labeled but were absent from the widget at the last read (dead, off, out of range). */
@@ -228,9 +237,11 @@ object SamsungWidgetSource {
     fun labelFor(context: Context, fingerprint: String?): String? = match(context, fingerprint)?.first
 
     /** Best label and its fingerprint distance, or null when nothing is close enough. */
-    fun match(context: Context, fingerprint: String?): Pair<String, Int>? {
+    fun match(context: Context, fingerprint: String?): Pair<String, Int>? =
+        if (fingerprint == null) null else match(labels(context), fingerprint)
+
+    private fun match(labels: JSONObject, fingerprint: String?): Pair<String, Int>? {
         if (fingerprint == null) return null
-        val labels = labels(context)
         var best: String? = null
         var bestDistance = Int.MAX_VALUE
         for (key in labels.keys()) {
@@ -244,12 +255,16 @@ object SamsungWidgetSource {
     @Synchronized
     fun setLabel(context: Context, fingerprint: String, label: String) {
         val labels = labels(context)
+        putLabel(labels, fingerprint, label)
+        PollScheduler.prefs(context).edit().putString(KEY_LABELS, labels.toString()).apply()
+    }
+
+    private fun putLabel(labels: JSONObject, fingerprint: String, label: String) {
         // Drop near-duplicates so one icon never carries two labels.
         labels.keys().asSequence().toList()
             .filter { distance(it, fingerprint) <= MATCH_DISTANCE }
             .forEach { labels.remove(it) }
         labels.put(fingerprint, label)
-        PollScheduler.prefs(context).edit().putString(KEY_LABELS, labels.toString()).apply()
     }
 
     private fun labels(context: Context): JSONObject = try {

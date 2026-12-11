@@ -1,6 +1,7 @@
 package com.batterylab.personal
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
@@ -87,11 +88,10 @@ object CapabilityProbe {
     }
 
     /** Rebuilds and saves the inventory from the last two weeks of history. */
-    fun refresh(context: Context, store: BatteryStore) {
-        val from = System.currentTimeMillis() - 14 * 86_400_000L
+    fun refresh(store: BatteryStore, ringEnabled: Boolean, usageGranted: Boolean, now: Long, gaps: GapLimits) {
+        val from = now - 14 * 86_400_000L
         store.saveCapabilities(inventory(store.since("phone", from), store.mergedWatchReadings(from),
-            store.since(BatteryStore.RING_ID, from), PollScheduler.ringEnabled(context), UsageSource.granted(context),
-            firmware(), System.currentTimeMillis(), PollScheduler.gapLimits(context)))
+            store.since(BatteryStore.RING_ID, from), ringEnabled, usageGranted, firmware(), now, gaps))
     }
 
     /** Smallest non-zero change between consecutive values: the field's observed resolution. */
@@ -128,8 +128,23 @@ object CapabilityProbe {
 /** F1 — notices software changes and records them as time windows in the journal. */
 object ContextWatcher {
     private const val SAMSUNG_WIDGET_PKG = "com.android.settings.intelligence"
+    private const val SEEN_INTERVAL_MS = 3_600_000L
 
-    fun check(context: Context, store: BatteryStore) {
+    internal fun shouldUpdateSeen(versionsChanged: Boolean, seenTimes: Collection<Long>, now: Long): Boolean {
+        val lastWrite = seenTimes.maxOrNull() ?: 0L
+        return versionsChanged || lastWrite <= 0L || now - lastWrite >= SEEN_INTERVAL_MS
+    }
+
+    internal class Changes(private val entries: List<JournalEntry>, private val edit: SharedPreferences.Editor?) {
+        fun write(store: BatteryStore) {
+            for (entry in entries) store.addJournal(entry.device, entry.category, entry.title, entry.timeMs,
+                entry.windowStartMs, entry.detailsJson)
+        }
+
+        fun applySettings() { edit?.apply() }
+    }
+
+    internal fun prepare(context: Context): Changes {
         val prefs = PollScheduler.prefs(context)
         val now = System.currentTimeMillis()
         val versions = listOf(
@@ -137,24 +152,28 @@ object ContextWatcher {
             Triple("app", "app_update", packageVersion(context, context.packageName)),
             Triple("samsung_widget", "app_update", packageVersion(context, SAMSUNG_WIDGET_PKG))
         )
-        // One write per check instead of one per key: this runs every 15 minutes.
+        val storedVersions = versions.associate { (key) -> key to prefs.getString("ctx_version_$key", null) }
+        val seenTimes = versions.associate { (key) -> key to prefs.getLong("ctx_seen_$key", 0L) }
+        val changed = versions.any { (key, _, value) -> value != null && storedVersions[key] != value }
+        if (!shouldUpdateSeen(changed, seenTimes.values, now)) return Changes(emptyList(), null)
+
+        val entries = mutableListOf<JournalEntry>()
         val edit = prefs.edit()
         for ((key, category, value) in versions) {
             if (value == null) continue
-            val stored = prefs.getString("ctx_version_$key", null)
-            val lastSeen = prefs.getLong("ctx_seen_$key", 0L)
+            val stored = storedVersions[key]
             if (stored != null && stored != value) {
                 val title = when (key) {
                     "os" -> "Android update: $value"
                     "app" -> "Battery Lab updated to $value"
                     else -> "Samsung battery widget updated to $value"
                 }
-                store.addJournal("phone", category, title, now, lastSeen.takeIf { it > 0 },
+                entries += JournalEntry(0, now, seenTimes[key]?.takeIf { it > 0 }, "phone", category, title,
                     JSONObject().put("from", stored).put("to", value).toString())
             }
             edit.putString("ctx_version_$key", value).putLong("ctx_seen_$key", now)
         }
-        edit.apply()
+        return Changes(entries, edit)
     }
 
     private fun packageVersion(context: Context, pkg: String): String? = try {
@@ -164,9 +183,8 @@ object ContextWatcher {
 
 /** F2 — issues and scores forecasts from the background check. */
 object ForecastKeeper {
-    fun tick(context: Context, store: BatteryStore, devices: List<String>) {
+    fun tick(store: BatteryStore, devices: List<String>, gaps: GapLimits) {
         val now = System.currentTimeMillis()
-        val gaps = PollScheduler.gapLimits(context)
         for (id in devices) {
             val readings = BatteryStats.fullHoldAsCharging(store.since(id, now - 4 * 86_400_000L))
             // Score anything due, from readings back to the oldest pending forecast (capped at 30

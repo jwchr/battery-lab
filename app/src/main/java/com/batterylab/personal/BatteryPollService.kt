@@ -155,20 +155,14 @@ class BatteryPollService : JobService() {
                 catch (e: Exception) { store.logProbe("backup", "Restore import failed: ${e.javaClass.simpleName}") }
                 try { PollScheduler.abandonOverdueTest(this, store, System.currentTimeMillis()) }
                 catch (e: Exception) { store.logProbe("experiment", "Overdue test check failed: ${e.javaClass.simpleName}") }
-                logStandbyBucketChange(store)
-                PhoneBattery.read(this, "job")?.let(store::append)
-                snapshot.first?.let { SamsungWidgetSource.record(this, store, it) }
-                snapshot.second?.let { store.logProbe(SamsungWidgetSource.SOURCE, "Widget read failed: ${it.javaClass.simpleName}: ${it.message}") }
-                // Database-only analysis: update journal, score/issue forecasts, refresh capabilities daily.
-                ContextWatcher.check(this, store)
-                ForecastKeeper.tick(this, store, listOfNotNull("phone", store.primaryWatchId(), BatteryStore.RING_ID))
-                refreshCapabilitiesIfDue(store)
+                savePoll(store, snapshot.first, snapshot.second)
                 // Phone-side only: writes the backup file (at most every 12 h); the Drive app uploads it.
                 if (runs.live(run)) DriveBackup.maybeBackup(this, store)
             } catch (e: Throwable) {
                 // Throwable, not Exception: an Error here would kill the single io thread's process.
                 try { store.logProbe("job", "Background work failed: ${e.javaClass.simpleName}") } catch (_: Throwable) { }
             }
+            // Includes backup time and reads file sizes, so the overhead line follows the poll commit.
             try {
                 Overhead.logPoll(this, store, android.os.SystemClock.elapsedRealtime() - startedMs,
                     android.os.Process.getElapsedCpuTime() - startedCpu)
@@ -196,9 +190,11 @@ class BatteryPollService : JobService() {
             reader = null
             Background.io.execute {
                 try {
-                    Overhead.logBle(store, android.os.SystemClock.elapsedRealtime() - bleStart, reading != null)
-                    if (reading != null) store.append(reading)
-                    if (error != null) store.logProbe(BatteryStore.RING_ID, error)
+                    store.writeTransaction {
+                        Overhead.logBle(store, android.os.SystemClock.elapsedRealtime() - bleStart, reading != null)
+                        if (reading != null) store.append(reading)
+                        if (error != null) store.logProbe(BatteryStore.RING_ID, error)
+                    }
                 } catch (_: Throwable) { }
                 // Always finish, or the job holds its wakelock until the system stops it.
                 Background.onMain { if (runs.live(run)) jobFinished(params, false) }
@@ -206,24 +202,42 @@ class BatteryPollService : JobService() {
         }.also { it.start() }
     }
 
-    private fun refreshCapabilitiesIfDue(store: BatteryStore) {
-        val prefs = PollScheduler.prefs(this)
-        val now = System.currentTimeMillis()
-        if (now - prefs.getLong(KEY_LAST_CAPABILITY, 0L) < 24 * 3_600_000L) return
-        CapabilityProbe.refresh(this, store)
-        prefs.edit().putLong(KEY_LAST_CAPABILITY, now).apply()
-    }
-
     /**
-     * Adaptive Battery can demote the app to RARE (40), where job quotas stop the 15-minute
-     * poll for hours. Logging each change explains gaps in background history.
+     * Collect system inputs before opening the transaction. The forecasts and capability
+     * inventory then see the new readings, and settings are advanced only after commit.
      */
-    private fun logStandbyBucketChange(store: BatteryStore) {
-        val bucket = (getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager).appStandbyBucket
+    private fun savePoll(store: BatteryStore, snapshot: WidgetSnapshot?, widgetError: Exception?) {
         val prefs = PollScheduler.prefs(this)
-        if (prefs.getInt(KEY_LAST_BUCKET, -1) == bucket) return
-        prefs.edit().putInt(KEY_LAST_BUCKET, bucket).apply()
-        store.logProbe("job", "Standby bucket now $bucket")
+        val bucket = (getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager).appStandbyBucket
+        // Bucket changes explain gaps in background history when Android reduces the job quota.
+        val bucketChanged = prefs.getInt(KEY_LAST_BUCKET, -1) != bucket
+        val phone = PhoneBattery.read(this, "job")
+        val contextChanges = ContextWatcher.prepare(this)
+        val gaps = PollScheduler.gapLimits(this)
+        val now = System.currentTimeMillis()
+        val refresh = now - prefs.getLong(KEY_LAST_CAPABILITY, 0L) >= 24 * 3_600_000L
+        val ringEnabled = refresh && PollScheduler.ringEnabled(this)
+        val usageGranted = refresh && UsageSource.granted(this)
+        // Readings commit on their own first: a failure in the analysis below must never roll
+        // back this run's battery readings.
+        SamsungWidgetSource.withRecording(this, store, snapshot) { saveWidget ->
+            store.writeTransaction {
+                if (bucketChanged) store.logProbe("job", "Standby bucket now $bucket")
+                phone?.let(store::append)
+                saveWidget()
+                widgetError?.let { store.logProbe(SamsungWidgetSource.SOURCE, "Widget read failed: ${it.javaClass.simpleName}: ${it.message}") }
+            }
+        }
+        if (bucketChanged) prefs.edit().putInt(KEY_LAST_BUCKET, bucket).apply()
+        // Database-only analysis in a second batch: update journal, score/issue forecasts,
+        // refresh capabilities daily. It sees the readings committed above.
+        store.writeTransaction {
+            contextChanges.write(store)
+            ForecastKeeper.tick(store, listOfNotNull("phone", store.primaryWatchId(), BatteryStore.RING_ID), gaps)
+            if (refresh) CapabilityProbe.refresh(store, ringEnabled, usageGranted, now, gaps)
+        }
+        contextChanges.applySettings()
+        if (refresh) prefs.edit().putLong(KEY_LAST_CAPABILITY, now).apply()
     }
 
     override fun onStopJob(params: JobParameters): Boolean {

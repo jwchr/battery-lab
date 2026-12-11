@@ -219,4 +219,19 @@ class StatsPrecomputerTest {
         assertEquals(0, result.forecasts.value().scored)
         assertNull(result.temperature.value())
     }
+
+    @Test fun aResultWithAFailedSectionIsNeverCached() {
+        val good = StatsPrecomputer.compute(raw(), now)
+        assertFalse(good.hasFailedSection())
+        val bad = StatsPrecomputer.compute(raw().copy(forecasts = SectionResult.Failed(IllegalStateException("busy"))), now)
+        assertTrue(bad.hasFailedSection())
+
+        val cache = StatsCache<Int, StatsPrecomputer.Result>()
+        var computes = 0
+        fun load(result: StatsPrecomputer.Result) = cache.get(1, cacheable = { !it.hasFailedSection() }) { computes++; result }
+        load(bad); load(bad)
+        assertEquals(2, computes)
+        load(good); load(good)
+        assertEquals(3, computes)
+    }
 }

@@ -14,9 +14,21 @@ import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.io.File
+import java.time.ZoneId
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
+
+/** One result, confined to the shared background worker. */
+internal class StatsCache<K, V : Any> {
+    private var entry: Pair<K, V>? = null
+
+    @Synchronized fun get(key: K, cacheable: (V) -> Boolean = { true }, compute: () -> V): V {
+        entry?.let { if (it.first == key) return it.second }
+        return compute().also { entry = if (cacheable(it)) key to it else null }
+    }
+}
 
 /** A page of battery statistics for the curious: health, habits, patterns and fun conversions. */
 class StatsActivity : StyledActivity() {
@@ -46,6 +58,9 @@ class StatsActivity : StyledActivity() {
     }
 
     private class Loaded(val computed: StatsPrecomputer.Result, val spec: PhoneSpec?, val sticky: Intent?, val firmware: String)
+    internal data class CacheKey(val history: BatteryStore.StatsVersion, val gaps: GapLimits,
+                                 val usageGranted: SectionResult<Boolean>, val hiddenApps: SectionResult<String>,
+                                 val rate: Double, val rateIsSet: Boolean, val zone: ZoneId, val minute: Long)
 
     @Volatile private var renderGeneration = 0
     private var journalDialog: android.app.AlertDialog? = null
@@ -88,20 +103,35 @@ class StatsActivity : StyledActivity() {
 
     private fun load(): Loaded {
         val now = System.currentTimeMillis()
-        val ringId = PollScheduler.ringDeviceId(this)
-        val watchId = store.primaryWatchId()
-        val devices = listOf(Triple("phone", "Phone", Palette.phone),
-            Triple(watchId ?: "watch:unknown", "Galaxy Watch8", Palette.watch), Triple(ringId, "Galaxy Ring", Palette.ring))
-        val raw = StatsPrecomputer.Raw(devices, devices.map { store.since(it.first, 0L) }, PollScheduler.gapLimits(this),
-            SectionResult.capture { if (UsageSource.granted(this)) UsageSource.load(this, now - 7 * 86_400_000L, now) else null },
-            SectionResult.capture { store.since(SamsungWidgetSource.PHONE_WIDGET_DEVICE, 0L) },
-            SectionResult.capture { if (watchId == SamsungWidgetSource.WATCH_DEVICE) store.companionWatchReadings(0L) else emptyList() },
-            SectionResult.capture { store.forecasts() }, SectionResult.capture { store.journal(40) },
-            SectionResult.capture { store.probeEvents(Overhead.DEVICE, now - 86_400_000L) },
-            SectionResult.capture { store.capabilities() }, SectionResult.capture { UsageSource.hiddenCount(this) },
-            PollScheduler.prefs(this).getFloat(KEY_CENTS_PER_KWH, DEFAULT_CENTS_PER_KWH.toFloat()).toDouble(),
-            PollScheduler.prefs(this).contains(KEY_CENTS_PER_KWH), { UsageSource.label(this, it) })
-        return Loaded(StatsPrecomputer.compute(raw, now), PhoneSpecs.forModel(Build.MODEL),
+        val prefs = PollScheduler.prefs(this)
+        val usageGranted = SectionResult.capture { UsageSource.granted(this) }
+        val hiddenApps = SectionResult.capture {
+            val file = File(filesDir, UsageSource.PRIVATE_APPS_FILE)
+            if (file.exists()) file.readText() else ""
+        }
+        // Time windows and Android usage can move even while the history is unchanged.
+        val key = CacheKey(store.statsVersion(), PollScheduler.gapLimits(this), usageGranted, hiddenApps,
+            prefs.getFloat(KEY_CENTS_PER_KWH, DEFAULT_CENTS_PER_KWH.toFloat()).toDouble(),
+            prefs.contains(KEY_CENTS_PER_KWH), ZoneId.systemDefault(), now / 60_000L)
+        val computed = cache.get(key, cacheable = { !it.hasFailedSection() }) {
+            val ringId = PollScheduler.ringDeviceId(this)
+            val watchId = store.primaryWatchId()
+            val devices = listOf(Triple("phone", "Phone", Palette.phone),
+                Triple(watchId ?: "watch:unknown", "Galaxy Watch8", Palette.watch), Triple(ringId, "Galaxy Ring", Palette.ring))
+            val raw = StatsPrecomputer.Raw(devices, devices.map { store.since(it.first, 0L) }, key.gaps,
+                SectionResult.capture { when (usageGranted) {
+                    is SectionResult.Ok -> if (usageGranted.value) UsageSource.load(this, now - 7 * 86_400_000L, now) else null
+                    is SectionResult.Failed -> throw usageGranted.cause
+                } },
+                SectionResult.capture { store.since(SamsungWidgetSource.PHONE_WIDGET_DEVICE, 0L) },
+                SectionResult.capture { if (watchId == SamsungWidgetSource.WATCH_DEVICE) store.companionWatchReadings(0L) else emptyList() },
+                SectionResult.capture { store.forecasts() }, SectionResult.capture { store.journal(40) },
+                SectionResult.capture { store.probeEvents(Overhead.DEVICE, now - 86_400_000L) },
+                SectionResult.capture { store.capabilities() }, SectionResult.capture { UsageSource.hiddenCount(this) },
+                key.rate, key.rateIsSet, { UsageSource.label(this, it) })
+            StatsPrecomputer.compute(raw, now)
+        }
+        return Loaded(computed, PhoneSpecs.forModel(Build.MODEL),
             registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)), CapabilityProbe.firmware())
     }
 
@@ -996,6 +1026,7 @@ class StatsActivity : StyledActivity() {
         addView(eyebrow(text), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
 
     internal companion object {
+        private val cache = StatsCache<CacheKey, StatsPrecomputer.Result>()
         const val TAG = "BatteryLabStats"
         val SECTION_ICONS = mapOf(
             "Phone battery capacity" to "\uD83D\uDD0B", "By the numbers" to "\uD83D\uDCCA",

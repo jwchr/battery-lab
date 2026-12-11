@@ -297,15 +297,23 @@ class Audit2BugsTest {
         val home = source("MainActivity.kt")
         val read = home.substringAfter("button(\"Read Ring battery now\")").substringBefore("button(")
         assertTrue(read.contains("synchronized(PollScheduler.experimentLock)"))
-        assertTrue(read.contains("testStartingSinceMs == 0L && ExperimentEndpoint.bleAllowed("))
-        assertTrue(read.contains("if (allowed && testStartingSinceMs == 0L) readRing"))
+        assertTrue(read.contains("!startPendingNow() && ExperimentEndpoint.bleAllowed("))
+        assertTrue(read.contains("if (allowed && !startPendingNow()) readRing"))
     }
 
     @Test fun ringChoiceAndMonitoringSwitchAreRefusedWhileATestIsStarting() {
         val home = source("MainActivity.kt")
         val choose = home.substringAfter("Choose your already-paired Galaxy Ring").substringBefore("Background.onMain")
-        assertTrue(choose.contains("if (testStartingSinceMs != 0L || store.activeExperiment() != null) false"))
+        assertTrue(choose.contains("if (startPendingNow() || store.activeExperiment() != null) false"))
         val toggle = home.substringAfter("Enable Ring monitoring (every").substringBefore("Background.onMain")
-        assertTrue(toggle.contains("(testStartingSinceMs == 0L &&"))
+        assertTrue(toggle.contains("(!startPendingNow() &&"))
+    }
+
+    @Test fun aStartWhoseReplyNeverCameStopsBlockingAfterTheTimeout() {
+        val since = 1_000L
+        assertTrue(ExperimentEndpoint.startPending(since, since + 1))
+        assertFalse(ExperimentEndpoint.startPending(since, since + ExperimentEndpoint.START_PENDING_MS))
+        assertTrue(source("MainActivity.kt").contains(
+            "private fun startPendingNow() = ExperimentEndpoint.startPending(testStartingSinceMs, android.os.SystemClock.elapsedRealtime())"))
     }
 }

@@ -376,15 +376,17 @@ class MainActivity : StyledActivity() {
                 if (ringAddress == null) { toast("Choose your Ring first"); return@button }
                 val app = applicationContext
                 Background.io.execute {
+                    // A pending start owns the monitoring setting until it starts or is undone.
                     val changed = synchronized(PollScheduler.experimentLock) {
-                        ExperimentEndpoint.monitoringSwitchAllowed(store.activeExperiment()?.mode).also { allowed ->
+                        (testStartingSinceMs == 0L &&
+                            ExperimentEndpoint.monitoringSwitchAllowed(store.activeExperiment()?.mode)).also { allowed ->
                             if (allowed) PollScheduler.setRingEnabled(app, !PollScheduler.ringEnabled(app))
                         }
                     }
                     Background.onMain {
                         if (isDestroyed || isFinishing) return@onMain
                         if (changed) render()
-                        else toast("Finish the current test before changing Ring monitoring")
+                        else toast("Finish the current test, or wait for one to start, before changing Ring monitoring")
                     }
                 }
             }
@@ -858,7 +860,8 @@ class MainActivity : StyledActivity() {
                 val address = ringFirst[which].address
                 Background.io.execute {
                     val changed = synchronized(PollScheduler.experimentLock) {
-                        if (store.activeExperiment() != null) false else {
+                        // Also refused while a start is pending, so one test never mixes two Rings.
+                        if (testStartingSinceMs != 0L || store.activeExperiment() != null) false else {
                             PollScheduler.setRingEnabled(app, false)
                             PollScheduler.prefs(app).edit().putString(PollScheduler.RING_ADDRESS, address).apply()
                             true
@@ -867,7 +870,7 @@ class MainActivity : StyledActivity() {
                     Background.onMain {
                         if (isDestroyed || isFinishing) return@onMain
                         if (changed) render()
-                        else toast("Finish the current experiment before changing Ring")
+                        else toast("Finish the current test, or wait for one to start, before changing Ring")
                     }
                 }
             }.setNegativeButton("Cancel", null).show()

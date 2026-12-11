@@ -300,4 +300,12 @@ class Audit2BugsTest {
         assertTrue(read.contains("testStartingSinceMs == 0L && ExperimentEndpoint.bleAllowed("))
         assertTrue(read.contains("if (allowed && testStartingSinceMs == 0L) readRing"))
     }
+
+    @Test fun ringChoiceAndMonitoringSwitchAreRefusedWhileATestIsStarting() {
+        val home = source("MainActivity.kt")
+        val choose = home.substringAfter("Choose your already-paired Galaxy Ring").substringBefore("Background.onMain")
+        assertTrue(choose.contains("if (testStartingSinceMs != 0L || store.activeExperiment() != null) false"))
+        val toggle = home.substringAfter("Enable Ring monitoring (every").substringBefore("Background.onMain")
+        assertTrue(toggle.contains("(testStartingSinceMs == 0L &&"))
+    }
 }

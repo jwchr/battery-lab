@@ -154,6 +154,37 @@ class BatteryStore private constructor(context: Context) :
     /** Shared for the life of the process; callers may still call close(), which does nothing. */
     override fun close() = Unit
 
+    /** Nested calls share the outer transaction. Any unsuccessful level rolls back the batch. */
+    internal fun <T> writeTransaction(block: (SQLiteDatabase) -> T): T {
+        val db = writableDatabase
+        db.beginTransactionNonExclusive()
+        try {
+            val result = block(db)
+            db.setTransactionSuccessful()
+            return result
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private val forecastEdits = java.util.concurrent.atomic.AtomicLong()
+
+    internal data class StatsVersion(val readingId: Long, val forecastCount: Long, val forecastEdits: Long,
+                                     val journalId: Long, val journalCount: Long, val probeId: Long, val capabilityTime: Long)
+
+    /** Read only scalar markers. Forecasts can also change in place when scored. */
+    internal fun statsVersion(): StatsVersion {
+        val edits = forecastEdits.get()
+        return readableDatabase.rawQuery("""
+            SELECT (SELECT MAX(id) FROM readings), (SELECT COUNT(*) FROM forecasts),
+                   (SELECT MAX(id) FROM context_journal), (SELECT COUNT(*) FROM context_journal),
+                   (SELECT MAX(id) FROM probe_events), (SELECT MAX(checked_time_ms) FROM capability_probes)
+        """.trimIndent(), null).use { c ->
+            check(c.moveToFirst())
+            StatsVersion(c.getLong(0), c.getLong(1), edits, c.getLong(2), c.getLong(3), c.getLong(4), c.getLong(5))
+        }
+    }
+
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("""CREATE TABLE readings (
             id INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT NOT NULL,
@@ -241,17 +272,23 @@ class BatteryStore private constructor(context: Context) :
         writeReading(r, onlyIfNew = false)
     }
 
+    /** The widget already looked up the previous reading inside the same write transaction. */
+    internal fun append(r: Reading, previous: Reading?) {
+        writeReading(r, onlyIfNew = false) { previous }
+    }
+
     /** Saves a watch sample only once, including when restore or another receiver is writing. */
     fun appendIfNew(r: Reading): Boolean = writeReading(r, onlyIfNew = true)
 
-    private fun writeReading(r: Reading, onlyIfNew: Boolean): Boolean {
+    private fun writeReading(r: Reading, onlyIfNew: Boolean, previous: (() -> Reading?)? = null): Boolean {
         require(r.percent in 0..100)
         val db = writableDatabase
         db.beginTransaction()
         try {
             val insert = !onlyIfNew || !has(r.device, r.source, r.timeMs)
             if (insert) {
-                val flags = QualityFlags.assess(latestFrom(r.device, r.source), r)
+                val flags = if (previous == null) QualityFlags.assess(latestFrom(r.device, r.source), r)
+                    else QualityFlags.assess(previous(), r)
                 val withFlags = r.copy(detail = (r.detail ?: ReadingDetail()).copy(qualityFlags = flags))
                 db.insertOrThrow("readings", null, values(withFlags))
             }
@@ -545,17 +582,14 @@ class BatteryStore private constructor(context: Context) :
     // ---- capability probes ---------------------------------------------------------------
 
     fun saveCapabilities(rows: List<CapabilityRow>) {
-        val db = writableDatabase
-        db.beginTransaction()
-        try {
+        writeTransaction { db ->
             for (r in rows) db.insertWithOnConflict("capability_probes", null, ContentValues().apply {
                 put("field_key", r.fieldKey); put("device_kind", r.deviceKind); put("firmware_build", r.firmwareBuild)
                 put("status", r.status); put("source_api", r.sourceApi); put("units", r.units)
                 put("last_value_sample", r.lastValueSample); put("observed_min_step", r.observedMinStep)
                 put("notes", r.notes); put("checked_time_ms", r.checkedTimeMs)
             }, SQLiteDatabase.CONFLICT_REPLACE)
-            db.setTransactionSuccessful()
-        } finally { db.endTransaction() }
+        }
     }
 
     fun capabilities(): List<CapabilityRow> {
@@ -605,12 +639,13 @@ class BatteryStore private constructor(context: Context) :
     }
 
     fun updateForecast(id: Long, actual2h: Double?, actual4h: Double?, actual8h: Double?, status: String) {
-        writableDatabase.update("forecasts", ContentValues().apply {
+        val updated = writableDatabase.update("forecasts", ContentValues().apply {
             if (actual2h != null) put("actual_2h_pct", actual2h) else putNull("actual_2h_pct")
             if (actual4h != null) put("actual_4h_pct", actual4h) else putNull("actual_4h_pct")
             if (actual8h != null) put("actual_8h_pct", actual8h) else putNull("actual_8h_pct")
             put("status", status)
         }, "id=?", arrayOf(id.toString()))
+        if (updated > 0) forecastEdits.incrementAndGet()
     }
 
     // ---- export / restore ----------------------------------------------------------------

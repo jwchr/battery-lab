@@ -23,6 +23,9 @@ class Audit2PerfTest {
             key.copy(history = history.copy(forecastCount = 3)),
             key.copy(history = history.copy(forecastEdits = 4)),
             key.copy(history = history.copy(journalCount = 4)),
+            // A delete or prune leaves the newest id alone but changes the count.
+            key.copy(history = history.copy(readingCount = 9)),
+            key.copy(history = history.copy(probeCount = 9)),
             key.copy(history = history.copy(probeId = 7)),
             key.copy(history = history.copy(capabilityTime = 8)),
             key.copy(hiddenApps = SectionResult.Ok("sample.b")),

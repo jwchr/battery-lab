@@ -170,7 +170,8 @@ class BatteryStore private constructor(context: Context) :
     private val forecastEdits = java.util.concurrent.atomic.AtomicLong()
 
     internal data class StatsVersion(val readingId: Long, val forecastCount: Long, val forecastEdits: Long,
-                                     val journalId: Long, val journalCount: Long, val probeId: Long, val capabilityTime: Long)
+                                     val journalId: Long, val journalCount: Long, val probeId: Long, val capabilityTime: Long,
+                                     val readingCount: Long = 0, val probeCount: Long = 0)
 
     /** Read only scalar markers. Forecasts can also change in place when scored. */
     internal fun statsVersion(): StatsVersion {
@@ -178,10 +179,13 @@ class BatteryStore private constructor(context: Context) :
         return readableDatabase.rawQuery("""
             SELECT (SELECT MAX(id) FROM readings), (SELECT COUNT(*) FROM forecasts),
                    (SELECT MAX(id) FROM context_journal), (SELECT COUNT(*) FROM context_journal),
-                   (SELECT MAX(id) FROM probe_events), (SELECT MAX(checked_time_ms) FROM capability_probes)
+                   (SELECT MAX(id) FROM probe_events), (SELECT MAX(checked_time_ms) FROM capability_probes),
+                   (SELECT COUNT(*) FROM readings), (SELECT COUNT(*) FROM probe_events)
         """.trimIndent(), null).use { c ->
             check(c.moveToFirst())
-            StatsVersion(c.getLong(0), c.getLong(1), edits, c.getLong(2), c.getLong(3), c.getLong(4), c.getLong(5))
+            // Counts as well as newest ids: a delete or prune leaves the newest id unchanged.
+            StatsVersion(c.getLong(0), c.getLong(1), edits, c.getLong(2), c.getLong(3), c.getLong(4), c.getLong(5),
+                c.getLong(6), c.getLong(7))
         }
     }
 

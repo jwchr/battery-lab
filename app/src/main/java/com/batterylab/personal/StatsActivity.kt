@@ -24,7 +24,7 @@ import kotlin.math.roundToInt
 internal class StatsCache<K, V : Any> {
     private var entry: Pair<K, V>? = null
 
-    fun get(key: K, cacheable: (V) -> Boolean = { true }, compute: () -> V): V {
+    @Synchronized fun get(key: K, cacheable: (V) -> Boolean = { true }, compute: () -> V): V {
         entry?.let { if (it.first == key) return it.second }
         return compute().also { entry = if (cacheable(it)) key to it else null }
     }

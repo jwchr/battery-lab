@@ -122,10 +122,11 @@ class Audit2BugsTest {
     @Test fun csvRestoreUsesLocalCopyAndCleansUpAfterSuccess() {
         val home = source("MainActivity.kt")
         val restore = home.substringAfter("if (requestCode == RESTORE_CSV").substringBefore("if (requestCode == EXPORT_CSV")
-        assertTrue(blocks(restore, "Background.io.execute").any {
-            val work = restore.substring(it)
-            work.contains("withLocalRestoreFile(app.cacheDir") &&
-                work.contains("BackupStreams.readMaybeGzip(copy.inputStream(), store::importCsv)")
+        // The download runs on its own thread; only the local import runs on the shared worker.
+        assertFalse(blocks(restore, "Background.io.execute").any { restore.substring(it).contains("withLocalRestoreFile(") })
+        assertTrue(blocks(restore, "Thread(").any { restore.substring(it).contains("withLocalRestoreFile(app.cacheDir") })
+        assertTrue(blocks(restore, "Background.io.submit(java.util.concurrent.Callable").any {
+            restore.substring(it).contains("BackupStreams.readMaybeGzip(copy.inputStream(), store::importCsv)")
         })
 
         val cache = files.newFolder()
@@ -206,30 +207,42 @@ class Audit2BugsTest {
         assertEquals("false", props.getProperty("org.gradle.configuration-cache"))
     }
 
-    @Test fun homeLifeWindowUsesEightWeeksWhenFourStretchesFit() {
-        val stretches = HomeHistory.life(history(1, 2, 3, 4), gaps, weekOf(now), ::weekOf).stretches
-        assertEquals(4, stretches.size)
-        assertEquals(8, HomeHistory.lifeWindowWeeks(stretches))
+    private fun window(readings: List<Reading>) = HomeHistory.lifeWindowWeeks(
+        HomeHistory.life(readings.filter { it.timeMs >= now - 8 * week }, gaps, weekOf(now), ::weekOf),
+        now - 8 * week, ::weekOf)
+
+    @Test fun homeLifeWindowUsesEightWeeksWhenEverythingShownIsWhole() {
+        assertEquals(8, window(history(0, 1, 2, 3, 4, 5, 6, 7)))
     }
 
-    @Test fun homeLifeWindowWidensWhenThereAreFewerThanFourStretches() {
-        val stretches = HomeHistory.life(history(1, 2, 3), gaps, weekOf(now), ::weekOf).stretches
-        assertEquals(3, stretches.size)
-        assertEquals(26, HomeHistory.lifeWindowWeeks(stretches))
-        assertEquals(26, HomeHistory.lifeWindowWeeks(emptyList()))
+    @Test fun homeLifeWindowWidensWhenTooFewStretchesOrAShownWeekIsCut() {
+        assertEquals(26, window(history(1, 2, 3, 4)))
+        assertEquals(26, window(history(1, 2, 3)))
+        assertEquals(26, window(emptyList()))
+        // Five stretches, but the oldest shown weekly bar is the oldest stretch's own week.
+        assertEquals(26, window(history(0, 1, 2, 3, 4, 5)))
+        // A stretch crossing the window start is cut; it must not count as a whole one.
+        assertEquals(26, window(crossingStart() + history(0, 1, 2, 3)))
     }
 
-    @Test fun homeLifeDisplayMatchesFullHistoryOnDenseAndSparseFixtures() {
-        for (readings in listOf(history(0, 1, 2, 3, 4, 5, 10, 18), history(0, 1, 2, 10, 18))) {
+    @Test fun homeLifeDisplayMatchesFullHistoryOnDenseSparseAndCutFixtures() {
+        for (readings in listOf(history(0, 1, 2, 3, 4, 5, 6, 7, 10, 18), history(0, 1, 2, 3, 4, 5, 10, 18),
+                history(0, 1, 2, 10, 18), crossingStart() + history(0, 1, 2, 3, 4, 5, 6))) {
             fun life(weeks: Int) = HomeHistory.life(readings.filter { it.timeMs >= now - weeks * week },
                 gaps, weekOf(now), ::weekOf)
-            val actual = life(HomeHistory.lifeWindowWeeks(life(8).stretches))
+            val actual = life(window(readings))
             val old = life(26)
             assertEquals(old.stretches.takeLast(4), actual.stretches.takeLast(4))
             assertEquals(old.weeks, actual.weeks)
             assertEquals(old.capacityMah, actual.capacityMah)
             assertEquals(4000.0, actual.capacityMah!!, 1e-9)
         }
+    }
+
+    /** One discharge from 2 hours before the 8-week window start to 2 hours after it. */
+    private fun crossingStart(): List<Reading> = (-2..2).map { h ->
+        val percent = 80 - 5 * (h + 2)
+        Reading("phone", now - 8 * week + h * hour, percent, false, "test", remainingUah = percent * 40_000)
     }
 
     private val hour = 3_600_000L
@@ -278,5 +291,13 @@ class Audit2BugsTest {
         plug.drain()
         assertEquals(listOf("plug" to 1, "plug_settled" to 2), plug.saved)
         assertEquals(1, plug.finishes)
+    }
+
+    @Test fun manualRingReadIsRefusedWhileATestIsStarting() {
+        val home = source("MainActivity.kt")
+        val read = home.substringAfter("button(\"Read Ring battery now\")").substringBefore("button(")
+        assertTrue(read.contains("synchronized(PollScheduler.experimentLock)"))
+        assertTrue(read.contains("testStartingSinceMs == 0L && ExperimentEndpoint.bleAllowed("))
+        assertTrue(read.contains("if (allowed && testStartingSinceMs == 0L) readRing"))
     }
 }

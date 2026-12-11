@@ -169,9 +169,10 @@ class MainActivity : StyledActivity() {
         val missing = SamsungWidgetSource.missingDevices(app)
         val thisWeek = weekStart(now)
         val histories = devices.map { (id, _) ->
-            val recent = store.since(id, now - HomeHistory.RECENT_WEEKS * 7 * 86_400_000L)
+            val recentStart = now - HomeHistory.RECENT_WEEKS * 7 * 86_400_000L
+            val recent = store.since(id, recentStart)
             val life = HomeHistory.life(recent, gaps, thisWeek, ::weekStart)
-            val weeks = HomeHistory.lifeWindowWeeks(life.stretches)
+            val weeks = HomeHistory.lifeWindowWeeks(life, recentStart, ::weekStart)
             if (weeks == HomeHistory.RECENT_WEEKS) recent to life else {
                 val full = store.since(id, now - weeks * 7 * 86_400_000L)
                 full to HomeHistory.life(full, gaps, thisWeek, ::weekStart)
@@ -355,11 +356,17 @@ class MainActivity : StyledActivity() {
             button("Choose paired Ring") { chooseRing() }
             button("Read Ring battery now") {
                 Background.io.execute {
-                    val allowed = ExperimentEndpoint.bleAllowed(store.activeExperiment()?.mode)
+                    // Checked under the lock that guards test starts. A start that begins after this
+                    // check sets testStartingSinceMs on the worker before its own reading, so the
+                    // main-thread recheck below refuses rather than reading during a no-Bluetooth test.
+                    val allowed = synchronized(PollScheduler.experimentLock) {
+                        testStartingSinceMs == 0L && ExperimentEndpoint.bleAllowed(store.activeExperiment()?.mode)
+                    }
                     Background.onMain {
                         if (isDestroyed || isFinishing) return@onMain
-                        if (allowed) readRing { }
-                        else toast("This test keeps Ring Bluetooth off. Use the widget or enter the % manually.")
+                        if (allowed && testStartingSinceMs == 0L) readRing { }
+                        else if (allowed) toast("A test is starting. Try again in a moment.")
+                        else toast("This test keeps Ring Bluetooth off, or one is starting. Use the widget or enter the % manually.")
                     }
                 }
             }
@@ -1171,18 +1178,26 @@ class MainActivity : StyledActivity() {
             val uri = data?.data ?: return
             val app = applicationContext
             toast("Restoring\u2026")
-            Background.io.execute {
+            // The download runs on its own thread so a slow provider never delays reading saves on
+            // Background.io; only the local import runs there, and the copy is deleted afterward.
+            Thread({
                 val message = try {
                     val (rows, tests) = withLocalRestoreFile(app.cacheDir, open = {
                         app.contentResolver.openInputStream(uri) ?: error("the file couldn't be opened")
                     }) { copy ->
-                        BackupStreams.readMaybeGzip(copy.inputStream(), store::importCsv)
+                        try {
+                            Background.io.submit(java.util.concurrent.Callable {
+                                BackupStreams.readMaybeGzip(copy.inputStream(), store::importCsv)
+                                    .also { PollScheduler.afterImport(app, store) }
+                            }).get()
+                        } catch (e: java.util.concurrent.ExecutionException) {
+                            throw (e.cause as? Exception) ?: e
+                        }
                     }
-                    PollScheduler.afterImport(app, store)
                     "Restored $rows readings and $tests tests (duplicates skipped)"
                 } catch (e: Exception) { "Restore failed: ${e.message ?: e.javaClass.simpleName}" }
                 Background.onMain { if (!isDestroyed) { toast(message); render() } }
-            }
+            }, "restore-copy").start()
             return
         }
         if (requestCode == EXPORT_CSV && resultCode == RESULT_OK) {

@@ -126,7 +126,7 @@ class Audit2BugsTest {
         assertFalse(blocks(restore, "Background.io.execute").any { restore.substring(it).contains("withLocalRestoreFile(") })
         assertTrue(blocks(restore, "Thread(").any { restore.substring(it).contains("withLocalRestoreFile(app.cacheDir") })
         assertTrue(blocks(restore, "Background.io.submit(java.util.concurrent.Callable").any {
-            restore.substring(it).contains("BackupStreams.readMaybeGzip(copy.inputStream(), store::importCsv)")
+            restore.substring(it).contains("copy.inputStream().use { BackupStreams.readMaybeGzip(it, store::importCsv) }")
         })
 
         val cache = files.newFolder()

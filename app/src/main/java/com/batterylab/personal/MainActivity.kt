@@ -980,7 +980,7 @@ class MainActivity : StyledActivity() {
         Background.io.execute {
             if (isDestroyed || isFinishing) return@execute
             val now = android.os.SystemClock.elapsedRealtime()
-            val attempt = maxOf(now, testStartingSinceMs + 1)
+            val attempt = synchronized(PollScheduler.experimentLock) { maxOf(now, testStartingSinceMs + 1) }
             val current = { synchronized(PollScheduler.experimentLock) { testStartingSinceMs == attempt } }
             val refusal = try {
                 synchronized(PollScheduler.experimentLock) {
@@ -1187,7 +1187,7 @@ class MainActivity : StyledActivity() {
                     }) { copy ->
                         try {
                             Background.io.submit(java.util.concurrent.Callable {
-                                BackupStreams.readMaybeGzip(copy.inputStream(), store::importCsv)
+                                copy.inputStream().use { BackupStreams.readMaybeGzip(it, store::importCsv) }
                                     .also { PollScheduler.afterImport(app, store) }
                             }).get()
                         } catch (e: java.util.concurrent.ExecutionException) {

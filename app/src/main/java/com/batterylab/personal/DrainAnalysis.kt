@@ -20,7 +20,7 @@ internal fun writePrivateAppsAtomically(file: File, write: (OutputStream) -> Uni
             write(out)
             out.fd.sync()
         }
-        Files.move(temp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        Files.move(temp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
     } finally {
         temp.delete()
     }

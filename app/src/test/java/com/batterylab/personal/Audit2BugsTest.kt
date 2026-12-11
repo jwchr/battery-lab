@@ -326,4 +326,11 @@ class Audit2BugsTest {
         val start = source("MainActivity.kt").substringAfter("private fun continueTestStart(")
         assertTrue(start.contains("testStartingSinceMs != attempt ->"))
     }
+
+    @Test fun monitoringButtonAppliesTheShownAction() {
+        val toggle = source("MainActivity.kt").substringAfter("Enable Ring monitoring (every").substringBefore("Background.onMain")
+        assertTrue(toggle.contains("val enable = !l.ringEnabled"))
+        assertTrue(toggle.contains("PollScheduler.setRingEnabled(app, enable)"))
+        assertFalse(toggle.contains("!PollScheduler.ringEnabled(app)"))
+    }
 }

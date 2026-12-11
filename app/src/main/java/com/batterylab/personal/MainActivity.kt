@@ -389,12 +389,14 @@ class MainActivity : StyledActivity() {
                 else "Enable Ring monitoring (every ${PollScheduler.intervalLabel(l.interval)})") {
                 if (ringAddress == null) { toast("Choose your Ring first"); return@button }
                 val app = applicationContext
+                // Do what the button said, even if retiring an expired start changes the setting first.
+                val enable = !l.ringEnabled
                 Background.io.execute {
                     // A pending start owns the monitoring setting until it starts or is undone.
                     val changed = synchronized(PollScheduler.experimentLock) {
                         (!pendingAfterRetiringExpired(app) &&
                             ExperimentEndpoint.monitoringSwitchAllowed(store.activeExperiment()?.mode)).also { allowed ->
-                            if (allowed) PollScheduler.setRingEnabled(app, !PollScheduler.ringEnabled(app))
+                            if (allowed) PollScheduler.setRingEnabled(app, enable)
                         }
                     }
                     Background.onMain {

@@ -114,6 +114,7 @@ private const val KEY_LAST_CAPABILITY = "last_capability_probe"
 internal object GapRecorder {
     private const val KEY_NOTES = "notes"
     private const val KEY_LAST_RUN = "last_job_run_ms"
+    private const val KEY_BOOT_COUNT = "last_job_boot_count"
 
     private fun prefs(context: Context) = context.getSharedPreferences("gap_notes", Context.MODE_PRIVATE)
 
@@ -125,6 +126,11 @@ internal object GapRecorder {
         val editor = prefs.edit()
         try {
             val previous = prefs.getLong(KEY_LAST_RUN, 0L)
+            val bootCount = try {
+                android.provider.Settings.Global.getInt(context.contentResolver, android.provider.Settings.Global.BOOT_COUNT, -1)
+            } catch (_: Exception) { -1 }
+            val previousBootCount = prefs.getInt(KEY_BOOT_COUNT, -1)
+            if (bootCount >= 0) editor.putInt(KEY_BOOT_COUNT, bootCount)
             if (previous > 0L && nowMs - previous > PollScheduler.gapLimits(context).stepMs) {
                 val history = try {
                     if (Build.VERSION.SDK_INT >= 36) {
@@ -138,7 +144,8 @@ internal object GapRecorder {
                     (context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager).appStandbyBucket
                 } catch (_: Exception) { null }
                 val bootMs = System.currentTimeMillis() - SystemClock.elapsedRealtime()
-                val note = GapReasons.explain(previous, nowMs, bootMs, history, bucket)
+                val note = GapReasons.explain(previous, nowMs, bootMs, history, bucket,
+                    restartedByCount = if (bootCount >= 0 && previousBootCount >= 0) bootCount != previousBootCount else null)
                 val notes = GapReasons.append(GapReasons.decode(prefs.getString(KEY_NOTES, null)), note)
                 editor.putString(KEY_NOTES, GapReasons.encode(notes))
             }

@@ -49,6 +49,8 @@ object GapReasons {
         bootMs: Long,
         history: List<Pair<Long, IntArray>>,
         bucket: Int?,
+        /** From Android's boot counter when both runs know it; wall-clock boot time can jump with clock changes. */
+        restartedByCount: Boolean? = null,
     ): GapNote {
         val counts = linkedMapOf<String, Int>()
         for ((timestamp, codes) in history) {
@@ -60,12 +62,15 @@ object GapReasons {
         }
         // The stable sort preserves the map's first-seen order when counts match.
         val reasons = counts.entries.sortedByDescending { it.value }.map { it.key }
-        return GapNote(previousRunMs, nowMs, bootMs > previousRunMs, reasons, bucket?.let(::bucketLabel))
+        return GapNote(previousRunMs, nowMs, restartedByCount ?: (bootMs > previousRunMs), reasons, bucket?.let(::bucketLabel))
     }
 
-    fun summary(n: GapNote): String {
+    /** [historySupported] is false before Android 16, where the app can't ask Android for its reasons at all. */
+    fun summary(n: GapNote, historySupported: Boolean = true): String {
         val reasons = if (n.restarted) listOf("the phone restarted") + n.reasons else n.reasons
-        val explanation = reasons.joinToString("; ").ifEmpty { "Android didn't say why" }
+        val explanation = reasons.joinToString("; ").ifEmpty {
+            if (historySupported) "Android didn't say why" else "reason unavailable before Android 16"
+        }
         return when (n.bucket) {
             "rare", "restricted" -> "$explanation (standby group: ${n.bucket})"
             else -> explanation

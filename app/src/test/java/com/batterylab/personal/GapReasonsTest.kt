@@ -101,4 +101,19 @@ class GapReasonsTest {
         assertEquals(notes.takeLast(2), GapReasons.append(notes.dropLast(1), notes.last(), keep = 2))
         assertEquals(emptyList<GapNote>(), GapReasons.append(notes, notes.last(), keep = 0))
     }
+
+    @Test fun olderAndroidSaysReasonUnavailable() {
+        val empty = GapReasons.GapNote(0L, 1L, restarted = false, reasons = emptyList(), bucket = null)
+        assertEquals("reason unavailable before Android 16", GapReasons.summary(empty, historySupported = false))
+        assertEquals("the phone restarted", GapReasons.summary(empty.copy(restarted = true), historySupported = false))
+    }
+
+    @Test fun bootCountOverridesWallClockRestartGuess() {
+        // A forward clock jump moves the wall-clock boot estimate past the previous run without a restart.
+        assertEquals(false, GapReasons.explain(1_000L, 9_000L, bootMs = 5_000L, history = emptyList(), bucket = null,
+            restartedByCount = false).restarted)
+        assertEquals(true, GapReasons.explain(1_000L, 9_000L, bootMs = 500L, history = emptyList(), bucket = null,
+            restartedByCount = true).restarted)
+        assertEquals(true, GapReasons.explain(1_000L, 9_000L, bootMs = 5_000L, history = emptyList(), bucket = null).restarted)
+    }
 }

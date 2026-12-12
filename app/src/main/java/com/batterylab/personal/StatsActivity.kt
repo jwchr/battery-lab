@@ -488,7 +488,7 @@ class StatsActivity : StyledActivity() {
                     val from = shortWhen(note.fromMs, now)
                     val to = shortWhen(note.toMs, now, timeOnly = sameDay)
                     val duration = gapText(note.toMs - note.fromMs)
-                    addView(label("$from to $to ($duration): ${GapReasons.summary(note)}", 12f, Palette.quiet).apply {
+                    addView(label("$from to $to ($duration): ${GapReasons.summary(note, Build.VERSION.SDK_INT >= 36)}", 12f, Palette.quiet).apply {
                         setPadding(0, 0, 0, dp(4))
                     })
                 }

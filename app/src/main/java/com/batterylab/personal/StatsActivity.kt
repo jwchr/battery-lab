@@ -60,7 +60,7 @@ class StatsActivity : StyledActivity() {
     private class Loaded(val computed: StatsPrecomputer.Result, val spec: PhoneSpec?, val sticky: Intent?, val firmware: String)
     internal data class CacheKey(val history: BatteryStore.StatsVersion, val gaps: GapLimits,
                                  val usageGranted: SectionResult<Boolean>, val hiddenApps: SectionResult<String>,
-                                 val rate: Double, val rateIsSet: Boolean, val zone: ZoneId, val minute: Long)
+                                 val rate: Double, val rateIsSet: Boolean, val zone: ZoneId, val timeBucket: Long)
 
     @Volatile private var renderGeneration = 0
     private var journalDialog: android.app.AlertDialog? = null
@@ -112,7 +112,7 @@ class StatsActivity : StyledActivity() {
         // Time windows and Android usage can move even while the history is unchanged.
         val key = CacheKey(store.statsVersion(), PollScheduler.gapLimits(this), usageGranted, hiddenApps,
             prefs.getFloat(KEY_CENTS_PER_KWH, DEFAULT_CENTS_PER_KWH.toFloat()).toDouble(),
-            prefs.contains(KEY_CENTS_PER_KWH), ZoneId.systemDefault(), now / 60_000L)
+            prefs.contains(KEY_CENTS_PER_KWH), ZoneId.systemDefault(), now / 900_000L)
         val computed = cache.get(key, cacheable = { !it.hasFailedSection() }) {
             val ringId = PollScheduler.ringDeviceId(this)
             val watchId = store.primaryWatchId()

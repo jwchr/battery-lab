@@ -183,36 +183,66 @@ object ContextWatcher {
 
 /** F2 — issues and scores forecasts from the background check. */
 object ForecastKeeper {
+    private const val DAY_MS = 86_400_000L
+    private const val HOUR_MS = 3_600_000L
+
     fun tick(store: BatteryStore, devices: List<String>, gaps: GapLimits) {
         val now = System.currentTimeMillis()
         for (id in devices) {
-            val readings = BatteryStats.fullHoldAsCharging(store.since(id, now - 4 * 86_400_000L))
-            // Score anything due, from readings back to the oldest pending forecast (capped at 30
-            // days): after a long gap in collection, the last 4 days would no longer reach its
-            // horizons. Horizons already scored are kept, never blanked. This runs even with no
-            // recent readings, so a device that stopped reporting has its forecasts closed as gaps
-            // instead of left pending.
-            val pending = store.forecasts(id, "PENDING")
-            val scoreFrom = maxOf(now - 30 * 86_400_000L, pending.minOfOrNull { it.issuedMs } ?: now)
-            val scoring = if (scoreFrom >= now - 4 * 86_400_000L) readings
-                else BatteryStats.fullHoldAsCharging(store.since(id, scoreFrom))
-            for ((f, s) in rescore(pending, scoring, now, gaps)) store.updateForecast(f.id, s.actual2h, s.actual4h, s.actual8h, s.status)
-            val last = readings.lastOrNull() ?: continue
-            // Issue at most one per hour, only while on battery with a live estimate.
-            if (last.charging == true || now - last.timeMs > 30 * 60_000L) continue
-            if ((store.lastForecastMs(id) ?: 0L) > now - 3_600_000L) continue
-            val points = readings.map { BatteryPoint.of(it) }
-            // The live estimate when this stretch has one, else the rate from finished stretches
-            // (the same fallback the main screen shows as "est. (history)").
-            val rate = BatteryMath.estimate(points, gaps)?.percentPerHour
-                ?: BatteryMath.historicalRate(BatteryMath.dischargeStretches(points, gaps = gaps).filter { it.endMs < last.timeMs })
-                ?: continue
-            if (rate <= 0) continue
-            val android = if (id == "phone") last.detail?.androidDischargeMs?.let { it / 3_600_000.0 } else null
-            store.addForecast(Forecast(0, id, last.timeMs, last.percent, rate,
-                last.percent / rate, android, if (id == "phone") last.detail?.androidPersonalized else null,
-                ForecastScoring.MODEL_VERSION, null, null, null, "PENDING"))
+            val changes = evaluate(id, store.forecasts(id, "PENDING"), now, gaps,
+                { store.latest(id) }, { store.lastForecastMs(id) }, { store.since(id, it) },
+                { from, to -> store.fullHoldAnchor(id, from, to) })
+            for ((f, s) in changes.scores) store.updateForecast(f.id, s.actual2h, s.actual4h, s.actual8h, s.status)
+            changes.forecast?.let(store::addForecast)
         }
+    }
+
+    internal data class Changes(val scores: List<Pair<Forecast, ForecastScore>>, val forecast: Forecast?)
+
+    internal fun evaluate(id: String, pending: List<Forecast>, now: Long, gaps: GapLimits,
+                          latest: () -> Reading?, lastForecastMs: () -> Long?, since: (Long) -> List<Reading>,
+                          fullHoldAnchor: (Long, Long) -> Reading?): Changes {
+        val issueFrom = now - 4 * DAY_MS
+        // Score even when the device has stopped reporting, so old forecasts can close as gaps.
+        val scoreFrom = pending.minOfOrNull { it.issuedMs }?.coerceAtLeast(now - 30 * DAY_MS)
+        val last = latest()
+        val canIssue = last != null && last.charging != true && now - last.timeMs <= HOUR_MS / 2 &&
+            (lastForecastMs() ?: 0L) <= now - HOUR_MS &&
+            !(BatteryStats.isFullHoldCandidate(last) && fullHoldAnchor(issueFrom, last.timeMs) != null)
+        val loadFrom = listOfNotNull(scoreFrom, issueFrom.takeIf { canIssue }).minOrNull()
+            ?: return Changes(emptyList(), null)
+        val readings = since(loadFrom)
+        val issueReadings = if (canIssue) BatteryStats.fullHoldAsCharging(readings.dropWhile { it.timeMs < issueFrom })
+            else emptyList()
+        val scores = if (scoreFrom != null) {
+            val scoring = when {
+                canIssue && scoreFrom >= issueFrom -> issueReadings
+                // The old scoring window started at issueFrom in this case. Recover a charge
+                // already in progress at scoreFrom without loading the intervening readings.
+                scoreFrom > issueFrom && readings.firstOrNull()?.let(BatteryStats::isFullHoldCandidate) == true -> {
+                    val anchor = fullHoldAnchor(issueFrom, scoreFrom - 1)
+                    BatteryStats.fullHoldAsCharging(if (anchor != null) listOf(anchor) + readings else readings)
+                }
+                else -> BatteryStats.fullHoldAsCharging(readings)
+            }
+            rescore(pending, scoring, now, gaps)
+        } else emptyList()
+        return Changes(scores, if (canIssue) issue(id, issueReadings, gaps) else null)
+    }
+
+    private fun issue(id: String, readings: List<Reading>, gaps: GapLimits): Forecast? {
+        val last = readings.lastOrNull() ?: return null
+        // The live estimate when this stretch has one, else the rate from finished stretches
+        // (the same fallback the main screen shows as "est. (history)").
+        val points = readings.map { BatteryPoint.of(it) }
+        val rate = BatteryMath.estimate(points, gaps)?.percentPerHour
+            ?: BatteryMath.historicalRate(BatteryMath.dischargeStretches(points, gaps = gaps).filter { it.endMs < last.timeMs })
+            ?: return null
+        if (rate <= 0) return null
+        val android = if (id == "phone") last.detail?.androidDischargeMs?.let { it / 3_600_000.0 } else null
+        return Forecast(0, id, last.timeMs, last.percent, rate,
+            last.percent / rate, android, if (id == "phone") last.detail?.androidPersonalized else null,
+            ForecastScoring.MODEL_VERSION, null, null, null, "PENDING")
     }
 
     /** Pending forecasts whose score changed, with the new score. Pure; [readings] may be empty. */

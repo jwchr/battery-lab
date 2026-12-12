@@ -34,7 +34,7 @@ class Audit2PerfTest {
             key.copy(rate = 20.0),
             key.copy(rateIsSet = true),
             key.copy(zone = ZoneId.of("America/New_York")),
-            key.copy(minute = 101)
+            key.copy(timeBucket = 101)
         )
         for (next in changed) {
             val before = cache.get(key) { Any() }
@@ -50,6 +50,7 @@ class Audit2PerfTest {
         val cache = load.substringBefore("val computed = cache.get(key, cacheable = { !it.hasFailedSection() }) {")
         val miss = load.substringAfter("val computed = cache.get(key, cacheable = { !it.hasFailedSection() }) {", "")
         assertTrue(cache.contains("store.statsVersion()"))
+        assertTrue(cache.contains("now / 900_000L"))
         assertTrue(miss.contains("store.since("))
         assertTrue(miss.contains("StatsPrecomputer.compute(raw, now)"))
         assertFalse(cache.contains("store.since("))

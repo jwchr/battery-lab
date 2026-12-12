@@ -211,7 +211,7 @@ class MainActivity : StyledActivity() {
         val units = HonestyAuditor.currentUnitsPerMa(histories.first().first.dropWhile { it.timeMs < now - 7 * 86_400_000L }, gaps)
         val life = histories.map { it.second }
         val runs = if (includeLab) store.experiments(40).filter { it.device == ringId } else emptyList()
-        val results = HomeHistory.experiments(runs, if (runs.isEmpty()) emptyList() else store.since(ringId, runs.minOf { it.startMs }))
+        val results = HomeHistory.experiments(runs, now, store::between)
         return Loaded(devices, ringAddress, boards, series, units, life,
             if (includeLab) store.lastProbeEvent(ringId) else null, if (includeLab) store.activeExperiment() else null,
             results, interval, PollScheduler.ringEnabled(app), SamsungWidgetSource.widgetId(app) != null,

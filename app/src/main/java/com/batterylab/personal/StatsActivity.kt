@@ -962,7 +962,8 @@ class StatsActivity : StyledActivity() {
                     "Android's count is its own estimate of charge used by this app's Bluetooth, Wi-Fi and mobile data, " +
                     "and its CPU time, from SystemHealthManager.",
                 "The log covers the last 24 hours; Android's count runs since it last reset its battery stats, usually " +
-                    "after a full charge. Screen time spent looking at the app isn't included. Parts the phone doesn't report are left out.")
+                    "after a full charge. The log covers background checks only; Android's count also includes time spent with the app " +
+                    "open. Parts the phone doesn't report are left out.")
         }
     }
 

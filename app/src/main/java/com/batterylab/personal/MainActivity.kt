@@ -1327,7 +1327,7 @@ class BatteryGraph(context: android.content.Context, private val series: List<Li
             val r = nearest(data, t) ?: return@mapIndexedNotNull null
             val parts = mutableListOf("${r.percent}%")
             r.voltageMv?.let { parts += "$it mV" }
-            value(r, Metric.CURRENT)?.let { parts += "${it.roundToInt()} mA" }
+            value(r, Metric.CURRENT)?.let { parts += CurrentConfidence.format(it) }
             value(r, Metric.POWER)?.let { parts += String.format(Locale.US, "%.2f W", it) }
             r.tempTenthsC?.let { parts += String.format(Locale.US, "%.1f\u00b0C", it / 10.0) }
             r.detail?.transport?.let { parts += it }
@@ -1356,6 +1356,18 @@ class BatteryGraph(context: android.content.Context, private val series: List<Li
             Metric.POWER -> String.format(Locale.US, "%.1f", v)
             Metric.TEMP -> String.format(Locale.US, "%.0f\u00b0", v)
             else -> "${v.roundToInt()}"
+        }
+        if (metric == Metric.CURRENT) {
+            val bandTop = y(minOf(hi, CurrentConfidence.LOW_MA))
+            val bandBottom = y(maxOf(lo, -CurrentConfidence.LOW_MA))
+            if (bandTop < bandBottom) {
+                paint.style = Paint.Style.FILL; paint.color = Palette.quiet; paint.alpha = 24
+                canvas.drawRect(left, bandTop, right, bandBottom, paint)
+                if (bandBottom - bandTop >= 12f * d) {
+                    paint.color = Palette.quiet; paint.textSize = 8f * d
+                    canvas.drawText("under 20 mA: low confidence", left + 3f * d, bandTop + 9f * d, paint)
+                }
+            }
         }
         paint.textSize = 10f * d
         for (v in listOf(lo, (lo + hi) / 2, hi)) {

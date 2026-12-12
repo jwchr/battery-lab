@@ -949,14 +949,14 @@ class StatsActivity : StyledActivity() {
 
     private fun renderOverhead(s: Overhead.Summary, androidCount: String?) {
         if (s.polls == 0 && androidCount == null) return
-        section("What Battery Lab costs", "Its own footprint over the last day.").apply {
+        section("What Battery Lab costs", if (s.polls > 0) "Its own footprint over the last day." else "Its own footprint.").apply {
             if (s.polls > 0) addTiles(listOfNotNull(
                 Triple("${s.polls}", if (s.polls == 1) "check" else "checks", s.meanPollMs?.let { "about ${fmt(it)} ms each" }),
                 Triple(String.format(Locale.US, "%.1f s", s.cpuSeconds), "CPU time", "all checks together"),
                 Triple("${s.bleWakeups}", "Ring wake-ups", "direct Bluetooth reads"),
                 s.dbBytes?.let { Triple(String.format(Locale.US, "%.1f MB", it / 1_048_576.0), "database", "on this phone") },
             ))
-            androidCount?.let { addView(label(it, 12f, Palette.quiet).apply { setPadding(0, dp(8), 0, 0) }) }
+            androidCount?.let { addView(label(it, 12f, Palette.quiet).apply { setPadding(0, if (s.polls > 0) dp(8) else 0, 0, 0) }) }
             evidence("Battery Lab's own log of each background check, plus Android's battery stats for this app.",
                 "Wall time and process CPU time measured around each check; Ring reads counted when a Bluetooth read runs. " +
                     "Android's count is its own estimate of charge used by this app's Bluetooth, Wi-Fi and mobile data, " +

@@ -73,6 +73,20 @@ internal fun <T> withLocalRestoreFile(cacheDir: File, open: () -> InputStream, r
     }
 }
 
+/**
+ * Writes the export to a local copy first, then copies it to the provider, so a slow provider
+ * only holds up the calling thread. A failed write never opens the destination.
+ */
+internal fun exportViaLocalFile(cacheDir: File, write: (File) -> Unit, open: () -> java.io.OutputStream) {
+    val copy = File.createTempFile("battery-export-", ".csv", cacheDir)
+    try {
+        write(copy)
+        open().use { out -> copy.inputStream().use { it.copyTo(out) } }
+    } finally {
+        copy.delete()
+    }
+}
+
 class MainActivity : StyledActivity() {
     private lateinit var store: BatteryStore
     private var reader: RingReader? = null
@@ -1222,14 +1236,23 @@ class MainActivity : StyledActivity() {
         if (requestCode == EXPORT_CSV && resultCode == RESULT_OK) {
             val uri = data?.data ?: return
             val app = applicationContext
-            Background.io.execute {
+            // Like restore: only the local database read runs on Background.io; the copy to the
+            // provider runs on its own thread, so a slow provider never delays saves.
+            Thread({
                 val error = try {
-                    val out = openTruncating { app.contentResolver.openOutputStream(uri, it) } ?: error("the app that holds the file didn't open it")
-                    out.bufferedWriter().use(store::exportCsv)
+                    exportViaLocalFile(app.cacheDir, write = { file ->
+                        try {
+                            Background.io.submit(java.util.concurrent.Callable { file.bufferedWriter().use(store::exportCsv) }).get()
+                        } catch (e: java.util.concurrent.ExecutionException) {
+                            throw (e.cause as? Exception) ?: e
+                        }
+                    }, open = {
+                        openTruncating { app.contentResolver.openOutputStream(uri, it) } ?: error("the app that holds the file didn't open it")
+                    })
                     null
                 } catch (e: Exception) { e.message ?: e.javaClass.simpleName }
                 Background.onMain { if (!isDestroyed) toast(if (error == null) "CSV exported" else "CSV export failed: $error") }
-            }
+            }, "export-copy").start()
         }
     }
 

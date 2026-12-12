@@ -232,7 +232,9 @@ class RangeExportActivity : StyledActivity() {
                 return
             }
             phase = Phase.COPYING; message = "Saving analysis CSV…"
-            Background.io.execute {
+            // The staged file is local; only the provider copy runs here, on its own thread, so a
+            // slow provider never delays saves on Background.io.
+            Thread {
                 val result = try {
                     check(!cancelled)
                     staged.inputStream().use { input ->

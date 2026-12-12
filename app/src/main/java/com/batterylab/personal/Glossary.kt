@@ -320,6 +320,8 @@ object Glossary {
         }
         entry("Gap count and longest gap", "How often readings were too far apart and the longest missing span within that window.",
             "Count each over-limit step, including a stale last reading, that overlaps the window. Only its part inside the adjusted window counts as missing time. The longest gap is the largest of those clipped spans.")
+        entry("Gap reasons", "Possible reasons why a background battery check ran late. Android may not say why.",
+            "When the time between background checks is longer than the gap limit, Battery Lab records the time between checks, any reasons from Android's job history on Android 16 and newer, and whether the phone restarted.")
         entry("Window readings and since first reading", "How many saved readings are inside the adjusted coverage window.",
             "Count timestamps from the adjusted start through now. A reading before the window can anchor coverage but is not included in this count. Since first reading appears when the device's history begins after the requested window starts.")
 

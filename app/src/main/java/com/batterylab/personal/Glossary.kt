@@ -334,6 +334,8 @@ object Glossary {
             "Count saved Bluetooth-read log events, including unsuccessful reads. This page only summarizes existing logs and never starts a Bluetooth read.")
         entry("Database size", "The most recently logged size of the phone's battery history files, in megabytes.",
             "Use the last poll event's recorded database bytes, which include the main database and its write-ahead log of pending changes. Divide by 1,048,576 to display MB.")
+        entry("Android's count", "Android's own estimate of charge this app used for Bluetooth, Wi-Fi and mobile data, plus its CPU time.",
+            "Read this app's battery stats from SystemHealthManager. Radio use is reported in milliamp-milliseconds; divide by 3,600,000 for mAh. CPU time adds user and system time, including time spent with the app open. The counts run since Android last reset its battery stats, usually after a full charge, and parts the phone doesn't report are left out.")
 
         section = "What each device can report"
         entry("Fields recorded", "How many displayed capability rows are marked as having stored data, out of all displayed rows.",

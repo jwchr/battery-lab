@@ -77,7 +77,11 @@ internal fun <T> withLocalRestoreFile(cacheDir: File, open: () -> InputStream, r
  * Writes the export to a local copy first, then copies it to the provider, so a slow provider
  * only holds up the calling thread. A failed write never opens the destination.
  */
-internal fun exportViaLocalFile(cacheDir: File, write: (File) -> Unit, open: () -> java.io.OutputStream) {
+internal fun exportViaLocalFile(cacheDir: File, write: (File) -> Unit, open: () -> java.io.OutputStream,
+                                now: Long = System.currentTimeMillis()) {
+    // A copy left by a killed export would otherwise sit in the cache until Android clears it.
+    cacheDir.listFiles { f -> f.name.startsWith("battery-export-") && now - f.lastModified() > 3_600_000L }
+        ?.forEach { it.delete() }
     val copy = File.createTempFile("battery-export-", ".csv", cacheDir)
     try {
         write(copy)

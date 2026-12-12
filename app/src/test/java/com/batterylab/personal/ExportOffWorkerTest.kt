@@ -40,6 +40,18 @@ class ExportOffWorkerTest {
         assertEquals(0, cache.listFiles()!!.size)
     }
 
+    @Test fun oldLeftoverCopiesArePrunedButFreshOnesKept() {
+        val cache = files.newFolder()
+        val now = 10_000_000_000L
+        val stale = File(cache, "battery-export-old.csv").apply { writeText("x"); setLastModified(now - 2 * 3_600_000L) }
+        val fresh = File(cache, "battery-export-new.csv").apply { writeText("x"); setLastModified(now - 60_000L) }
+        val other = File(cache, "battery-restore-old.csv").apply { writeText("x"); setLastModified(now - 2 * 3_600_000L) }
+        exportViaLocalFile(cache, write = { it.writeText("a") }, open = { ByteArrayOutputStream() }, now = now)
+        assertFalse(stale.exists())
+        assertTrue(fresh.exists())
+        assertTrue(other.exists())
+    }
+
     @Test fun providerCopiesRunOffTheSharedWorker() {
         val home = source("MainActivity.kt")
         val export = home.substringAfter("if (requestCode == EXPORT_CSV").substringBefore("\n    }\n")
@@ -50,6 +62,7 @@ class ExportOffWorkerTest {
 
         val range = source("RangeExportActivity.kt").substringAfter("fun copy(context: Context, uri: Uri)").substringBefore("\n        }\n    }")
         assertFalse(range.contains("Background.io.execute"))
-        assertTrue(range.contains("Thread {"))
+        assertTrue(range.contains("Thread({"))
+        assertTrue(range.contains("\"range-export-copy\""))
     }
 }

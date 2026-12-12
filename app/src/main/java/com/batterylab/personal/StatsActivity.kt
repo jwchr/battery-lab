@@ -15,6 +15,7 @@ import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
 import java.io.File
+import java.time.Instant
 import java.time.ZoneId
 import java.util.Date
 import java.util.Locale
@@ -57,8 +58,14 @@ class StatsActivity : StyledActivity() {
         super.onDestroy()
     }
 
-    private class Loaded(val computed: StatsPrecomputer.Result, val spec: PhoneSpec?, val sticky: Intent?, val firmware: String,
-                         val selfCost: SelfCostSnapshot?)
+    private class Loaded(
+        val computed: StatsPrecomputer.Result,
+        val spec: PhoneSpec?,
+        val sticky: Intent?,
+        val firmware: String,
+        val selfCost: SelfCostSnapshot?,
+        val gapNotes: List<GapReasons.GapNote>,
+    )
     internal data class CacheKey(val history: BatteryStore.StatsVersion, val gaps: GapLimits,
                                  val usageGranted: SectionResult<Boolean>, val hiddenApps: SectionResult<String>,
                                  val rate: Double, val rateIsSet: Boolean, val zone: ZoneId, val minute: Long)
@@ -135,7 +142,8 @@ class StatsActivity : StyledActivity() {
         return Loaded(computed, PhoneSpecs.forModel(Build.MODEL),
             registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)), CapabilityProbe.firmware(),
             // Not cached: Android's counts move on their own. A phone that refuses just hides the line.
-            try { SelfCost.read(this) } catch (_: Exception) { null })
+            try { SelfCost.read(this) } catch (_: Exception) { null },
+            GapRecorder.load(this))
     }
 
     private fun renderTitle() {
@@ -191,7 +199,7 @@ class StatsActivity : StyledActivity() {
         timed("week") { sectionValue("Weekdays vs weekends", r.week) { renderWeek(devices, it) } }
         timed("temperature") { sectionValue("Temperature", r.temperature) { it?.let { t -> renderTemperature(t, r.now) } } }
         timed("fun") { sectionValue("Just for fun", r.funFacts) { it?.let(::renderFun) } }
-        timed("coverage") { sectionValue("Data coverage", r.coverage) { renderCoverage(devices, it, r.gaps) } }
+        timed("coverage") { sectionValue("Data coverage", r.coverage) { renderCoverage(devices, it, r.gaps, l.gapNotes, r.now) } }
         timed("overhead") { sectionValue("What Battery Lab costs", r.overhead) { renderOverhead(it, SelfCost.line(l.selfCost)) } }
         timed("capabilities") { sectionValue("What each device can report", r.capabilities) { renderCapabilities(it, l.firmware) } }
         // Which sections still cost main-thread time (audit #4 A6); only the slow ones are listed.
@@ -440,17 +448,24 @@ class StatsActivity : StyledActivity() {
         }
     }
 
-    private fun renderCoverage(devices: List<Triple<String, String, Int>>, coverage: List<List<Pair<String, Coverage>>>, gaps: GapLimits) {
+    private fun renderCoverage(
+        devices: List<Triple<String, String, Int>>,
+        coverage: List<List<Pair<String, Coverage>>>,
+        gaps: GapLimits,
+        notes: List<GapReasons.GapNote>,
+        now: Long,
+    ) {
         val limit = gapText(gaps.stepMs)
         val cards = devices.mapIndexedNotNull { i, (_, name, color) ->
             coverage[i].takeIf { it.isNotEmpty() }?.let { Triple(name, color, it) }
         }
-        if (cards.isEmpty()) return
+        if (cards.isEmpty() && notes.isEmpty()) return
         section("Data coverage", "How much of the time each device was being read.", "A stretch counts as covered " +
             "when two readings are no more than $limit apart (2.5 times the check interval, and at least an hour). " +
             "Any longer step, including the time since the last reading, is a gap, and only its part inside the " +
             "window counts. A window that starts before a device's first reading starts at that reading instead. " +
-            "Gaps are left out of every other number on this page.").apply {
+            "Gaps are left out of every other number on this page. Recent gap notes use Android's job " +
+            "history (Android 16 and newer) and flag phone restarts.").apply {
             cards.forEach { (name, color, rows) ->
                 addView(deviceBanner(name, color))
                 rows.forEach { (w, c) ->
@@ -459,6 +474,23 @@ class StatsActivity : StyledActivity() {
                     val since = if (c.startsAtFirstReading) " · since first reading" else ""
                     addView(barRow(w, c.percent / 100, "${c.percent.roundToInt()}%", color,
                         "$gapsText · ${c.readings} readings$since"))
+                }
+            }
+            if (notes.isNotEmpty()) {
+                addView(label("Recent gaps", 13f, ink).apply {
+                    setTypeface(typeface, Typeface.BOLD)
+                    setPadding(0, dp(8), 0, dp(4))
+                })
+                val zone = ZoneId.systemDefault()
+                notes.takeLast(5).asReversed().forEach { note ->
+                    val sameDay = Instant.ofEpochMilli(note.fromMs).atZone(zone).toLocalDate() ==
+                        Instant.ofEpochMilli(note.toMs).atZone(zone).toLocalDate()
+                    val from = shortWhen(note.fromMs, now)
+                    val to = shortWhen(note.toMs, now, timeOnly = sameDay)
+                    val duration = gapText(note.toMs - note.fromMs)
+                    addView(label("$from to $to ($duration): ${GapReasons.summary(note)}", 12f, Palette.quiet).apply {
+                        setPadding(0, 0, 0, dp(4))
+                    })
                 }
             }
         }
@@ -1150,8 +1182,14 @@ class StatsActivity : StyledActivity() {
     private fun fmt(v: Double) = String.format(Locale.getDefault(), "%,d", v.roundToInt())
     private fun pctOf(part: Double, whole: Double) = if (whole <= 0) 0 else (part / whole * 100).roundToInt()
     /** Weekday and time for the past week; older events get their date, or "Tue 3:15 PM" could be months ago. */
-    private fun shortWhen(ms: Long, now: Long) = java.text.SimpleDateFormat(
-        if (now - ms > 6 * 86_400_000L) "MMM d, h:mm a" else "EEE h:mm a", Locale.getDefault()).format(Date(ms))
+    private fun shortWhen(ms: Long, now: Long, timeOnly: Boolean = false): String {
+        val pattern = when {
+            timeOnly -> "h:mm a"
+            now - ms > 6 * 86_400_000L -> "MMM d, h:mm a"
+            else -> "EEE h:mm a"
+        }
+        return java.text.SimpleDateFormat(pattern, Locale.getDefault()).format(Date(ms))
+    }
     private fun distance(m: Double) = if (m >= 1000) "${f1(m / 1000)} km" else "${fmt(m)} m"
     private fun hoursOrMinutes(h: Double) = if (h < 1.5) "${fmt(h * 60)} min" else durationHours(h)
     private fun hourName(h: Int) = when (h) { 0 -> "midnight"; 12 -> "noon"; in 1..11 -> "$h AM"; else -> "${h - 12} PM" }

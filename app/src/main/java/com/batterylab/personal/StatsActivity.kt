@@ -57,7 +57,8 @@ class StatsActivity : StyledActivity() {
         super.onDestroy()
     }
 
-    private class Loaded(val computed: StatsPrecomputer.Result, val spec: PhoneSpec?, val sticky: Intent?, val firmware: String)
+    private class Loaded(val computed: StatsPrecomputer.Result, val spec: PhoneSpec?, val sticky: Intent?, val firmware: String,
+                         val selfCost: SelfCostSnapshot?)
     internal data class CacheKey(val history: BatteryStore.StatsVersion, val gaps: GapLimits,
                                  val usageGranted: SectionResult<Boolean>, val hiddenApps: SectionResult<String>,
                                  val rate: Double, val rateIsSet: Boolean, val zone: ZoneId, val minute: Long)
@@ -132,7 +133,9 @@ class StatsActivity : StyledActivity() {
             StatsPrecomputer.compute(raw, now)
         }
         return Loaded(computed, PhoneSpecs.forModel(Build.MODEL),
-            registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)), CapabilityProbe.firmware())
+            registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)), CapabilityProbe.firmware(),
+            // Not cached: Android's counts move on their own. A phone that refuses just hides the line.
+            try { SelfCost.read(this) } catch (_: Exception) { null })
     }
 
     private fun renderTitle() {
@@ -189,7 +192,7 @@ class StatsActivity : StyledActivity() {
         timed("temperature") { sectionValue("Temperature", r.temperature) { it?.let { t -> renderTemperature(t, r.now) } } }
         timed("fun") { sectionValue("Just for fun", r.funFacts) { it?.let(::renderFun) } }
         timed("coverage") { sectionValue("Data coverage", r.coverage) { renderCoverage(devices, it, r.gaps) } }
-        timed("overhead") { sectionValue("What Battery Lab costs", r.overhead, ::renderOverhead) }
+        timed("overhead") { sectionValue("What Battery Lab costs", r.overhead) { renderOverhead(it, SelfCost.line(l.selfCost)) } }
         timed("capabilities") { sectionValue("What each device can report", r.capabilities) { renderCapabilities(it, l.firmware) } }
         // Which sections still cost main-thread time (audit #4 A6); only the slow ones are listed.
         android.util.Log.i(TAG, "Stats sections (main, >=5 ms): " +
@@ -944,18 +947,22 @@ class StatsActivity : StyledActivity() {
         }
     }
 
-    private fun renderOverhead(s: Overhead.Summary) {
-        if (s.polls == 0) return
+    private fun renderOverhead(s: Overhead.Summary, androidCount: String?) {
+        if (s.polls == 0 && androidCount == null) return
         section("What Battery Lab costs", "Its own footprint over the last day.").apply {
-            addTiles(listOfNotNull(
+            if (s.polls > 0) addTiles(listOfNotNull(
                 Triple("${s.polls}", if (s.polls == 1) "check" else "checks", s.meanPollMs?.let { "about ${fmt(it)} ms each" }),
                 Triple(String.format(Locale.US, "%.1f s", s.cpuSeconds), "CPU time", "all checks together"),
                 Triple("${s.bleWakeups}", "Ring wake-ups", "direct Bluetooth reads"),
                 s.dbBytes?.let { Triple(String.format(Locale.US, "%.1f MB", it / 1_048_576.0), "database", "on this phone") },
             ))
-            evidence("Battery Lab's own log of each background check.",
-                "Wall time and process CPU time measured around each check; Ring reads counted when a Bluetooth read runs.",
-                "Last 24 hours. Screen time spent looking at the app isn't included.")
+            androidCount?.let { addView(label(it, 12f, Palette.quiet).apply { setPadding(0, dp(8), 0, 0) }) }
+            evidence("Battery Lab's own log of each background check, plus Android's battery stats for this app.",
+                "Wall time and process CPU time measured around each check; Ring reads counted when a Bluetooth read runs. " +
+                    "Android's count is its own estimate of charge used by this app's Bluetooth, Wi-Fi and mobile data, " +
+                    "and its CPU time, from SystemHealthManager.",
+                "The log covers the last 24 hours; Android's count runs since it last reset its battery stats, usually " +
+                    "after a full charge. Screen time spent looking at the app isn't included. Parts the phone doesn't report are left out.")
         }
     }
 

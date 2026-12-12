@@ -7,9 +7,11 @@ import android.app.job.JobService
 import android.app.usage.UsageStatsManager
 import android.content.ComponentName
 import android.content.Context
+import android.os.Build
+import android.os.SystemClock
 
 object PollScheduler {
-    private const val JOB_ID = 44007
+    internal const val JOB_ID = 44007
     const val INTERVAL_MINUTES = "poll_interval_minutes"
     /** Choices offered in the app. 15 min is Android's floor for periodic jobs. */
     val INTERVAL_CHOICES = listOf(15, 30, 60, 120, 240)
@@ -109,6 +111,53 @@ object PollScheduler {
 private const val KEY_LAST_BUCKET = "last_standby_bucket"
 private const val KEY_LAST_CAPABILITY = "last_capability_probe"
 
+internal object GapRecorder {
+    private const val KEY_NOTES = "notes"
+    private const val KEY_LAST_RUN = "last_job_run_ms"
+    private const val KEY_BOOT_COUNT = "last_job_boot_count"
+    private const val KEY_LAST_ELAPSED = "last_job_elapsed_ms"
+
+    private fun prefs(context: Context) = context.getSharedPreferences("gap_notes", Context.MODE_PRIVATE)
+
+    fun load(context: Context) = GapReasons.decode(prefs(context).getString(KEY_NOTES, null))
+
+    /** Called on Background.io so the previous run and the note are updated together. */
+    fun record(context: Context, nowMs: Long, nowElapsedMs: Long) {
+        val prefs = prefs(context)
+        val editor = prefs.edit()
+        try {
+            val previous = prefs.getLong(KEY_LAST_RUN, 0L)
+            val bootCount = try {
+                android.provider.Settings.Global.getInt(context.contentResolver, android.provider.Settings.Global.BOOT_COUNT, -1)
+            } catch (_: Exception) { -1 }
+            val previousBootCount = prefs.getInt(KEY_BOOT_COUNT, -1)
+            if (bootCount >= 0) editor.putInt(KEY_BOOT_COUNT, bootCount)
+            val sameBoot = if (bootCount >= 0 && previousBootCount >= 0) bootCount == previousBootCount else null
+            val sinceMs = GapReasons.sinceLastRun(nowMs, previous, nowElapsedMs, prefs.getLong(KEY_LAST_ELAPSED, 0L), sameBoot)
+            if (previous > 0L && sinceMs > PollScheduler.gapLimits(context).stepMs) {
+                val history = try {
+                    if (Build.VERSION.SDK_INT >= 36) {
+                        val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
+                        scheduler.getPendingJobReasonsHistory(PollScheduler.JOB_ID).map {
+                            it.timestampMillis to it.pendingJobReasons
+                        }
+                    } else emptyList()
+                } catch (_: Exception) { emptyList() }
+                val bucket = try {
+                    (context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager).appStandbyBucket
+                } catch (_: Exception) { null }
+                val bootMs = System.currentTimeMillis() - SystemClock.elapsedRealtime()
+                val note = GapReasons.explain(previous, nowMs, bootMs, history, bucket,
+                    restartedByCount = sameBoot?.not())
+                val notes = GapReasons.append(GapReasons.decode(prefs.getString(KEY_NOTES, null)), note)
+                editor.putString(KEY_NOTES, GapReasons.encode(notes))
+            }
+        } finally {
+            editor.putLong(KEY_LAST_RUN, nowMs).putLong(KEY_LAST_ELAPSED, nowElapsedMs).apply()
+        }
+    }
+}
+
 /** One background worker for database, analysis and file work, so the main thread never waits on it. */
 object Background {
     val io: java.util.concurrent.ExecutorService = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
@@ -143,13 +192,18 @@ class BatteryPollService : JobService() {
      */
     override fun onStartJob(params: JobParameters): Boolean {
         val run = runs.start()
+        val runAtMs = System.currentTimeMillis()
         PowerConnectionReceiver.ensureRegistered(this)
         val store = BatteryStore.get(this)
-        val startedMs = android.os.SystemClock.elapsedRealtime()
+        val startedMs = SystemClock.elapsedRealtime()
         val startedCpu = android.os.Process.getElapsedCpuTime()
         val snapshot = try { SamsungWidgetSource.snapshot(this, includeIcons = false) to null } catch (e: Exception) { null to e }
         Background.io.execute {
             try {
+                try { GapRecorder.record(this, runAtMs, startedMs) }
+                catch (e: Throwable) {
+                    try { store.logProbe("gaps", "Gap note failed: ${e.javaClass.simpleName}") } catch (_: Throwable) { }
+                }
                 // A failed restore import must not skip the overdue check before the Ring decision.
                 try { CloudBackupAgent.importPending(this) }
                 catch (e: Exception) { store.logProbe("backup", "Restore import failed: ${e.javaClass.simpleName}") }

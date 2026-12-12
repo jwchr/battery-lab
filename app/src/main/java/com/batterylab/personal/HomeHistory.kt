@@ -2,6 +2,21 @@ package com.batterylab.personal
 
 /** Pure history analysis for the Home snapshot; no views, clocks, storage or radios. */
 internal object HomeHistory {
+    const val RECENT_WEEKS = 8
+    private const val FULL_WEEKS = 26
+
+    /**
+     * The short window is enough only when everything shown comes from whole stretches: at least
+     * one stretch older than the 4 shown (the oldest one may be cut at the window start), and no
+     * weekly bar from the cut-off week or the oldest stretch's week. Otherwise use the full window.
+     */
+    fun lifeWindowWeeks(life: Life, windowStartMs: Long, weekOf: (Long) -> Long): Int {
+        val oldest = life.stretches.firstOrNull() ?: return FULL_WEEKS
+        val firstWholeWeek = maxOf(weekOf(windowStartMs), weekOf(oldest.startMs))
+        return if (life.stretches.size >= 5 && life.weeks.all { it.weekStartMs > firstWholeWeek }) RECENT_WEEKS
+            else FULL_WEEKS
+    }
+
     data class Life(val stretches: List<DischargeStretch>, val weeks: List<WeeklyRuntime>, val capacityMah: Double?)
     data class Board(val recent: List<Reading>, val last: Reading?, val fresh: Boolean,
                      val projection: RuntimeEstimate?, val historyRate: Double?, val other: Reading?)

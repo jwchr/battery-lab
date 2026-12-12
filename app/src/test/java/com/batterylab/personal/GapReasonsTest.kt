@@ -116,4 +116,15 @@ class GapReasonsTest {
             restartedByCount = true).restarted)
         assertEquals(true, GapReasons.explain(1_000L, 9_000L, bootMs = 5_000L, history = emptyList(), bucket = null).restarted)
     }
+
+    @Test fun sameBootGapsUseTheSteadyClock() {
+        // Wall clock jumped 2 h forward, but only 15 min passed: no gap within the same boot.
+        assertEquals(15 * 60_000L, GapReasons.sinceLastRun(nowMs = 10_000_000L + 135 * 60_000L, previousMs = 10_000_000L,
+            nowElapsedMs = 2_000_000L + 15 * 60_000L, previousElapsedMs = 2_000_000L, sameBoot = true))
+        // After a restart or with an unknown boot, only the wall clock is comparable.
+        assertEquals(135 * 60_000L, GapReasons.sinceLastRun(10_000_000L + 135 * 60_000L, 10_000_000L, 60_000L, 2_000_000L, sameBoot = false))
+        assertEquals(135 * 60_000L, GapReasons.sinceLastRun(10_000_000L + 135 * 60_000L, 10_000_000L, 60_000L, 2_000_000L, sameBoot = null))
+        // No stored steady-clock value yet (first run after this update).
+        assertEquals(135 * 60_000L, GapReasons.sinceLastRun(10_000_000L + 135 * 60_000L, 10_000_000L, 9_000_000L, 0L, sameBoot = true))
+    }
 }

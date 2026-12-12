@@ -66,6 +66,13 @@ object GapReasons {
     }
 
     /** [historySupported] is false before Android 16, where the app can't ask Android for its reasons at all. */
+    /**
+     * Time since the previous run. Within one boot the steady clock is used, so a wall-clock change
+     * can't fake or hide a gap; across a restart (or when the boot is unknown) the wall clock is all there is.
+     */
+    fun sinceLastRun(nowMs: Long, previousMs: Long, nowElapsedMs: Long, previousElapsedMs: Long, sameBoot: Boolean?): Long =
+        if (sameBoot == true && previousElapsedMs in 1..nowElapsedMs) nowElapsedMs - previousElapsedMs else nowMs - previousMs
+
     fun summary(n: GapNote, historySupported: Boolean = true): String {
         val reasons = if (n.restarted) listOf("the phone restarted") + n.reasons else n.reasons
         val explanation = reasons.joinToString("; ").ifEmpty {

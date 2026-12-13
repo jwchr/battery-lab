@@ -121,7 +121,7 @@ class SessionController(
 
     init {
         // Startup: an unfinished folder from an earlier process is marked interrupted and kept.
-        store.markInterrupted(null)
+        store.markInterrupted()
     }
 
     val activeId: String? get() = synchronized(lock) { active?.id }
@@ -297,14 +297,16 @@ class SessionController(
                 } catch (_: Exception) { false }
                 lastSnapshot = snapshotOf(a, end, running = false, stopReason = if (saved) reason else StopReason.INTERRUPTED)
             }
+            // The new session was still empty when retention ran at start.
+            try { store.enforceRetention(keep = setOf(a.id)) } catch (_: Exception) { }
         } finally {
             synchronized(lock) {
                 lastEndedId = a.id
                 if (active === a) active = null
             }
             try { a.scheduler.shutdown() } catch (_: Exception) { }
+            hooks?.ended(a.scope, actualS)
         }
-        hooks?.ended(a.scope, actualS)
     }
 
     /** Every stream stops on its own thread; the whole stop waits 3 seconds at most. */
@@ -325,17 +327,19 @@ class SessionController(
         a.scheduler.schedule(0) { stopSession(a, reason) }
     }
 
-    /** The running session, or the last one to end in this process. */
-    fun snapshot(): Snapshot? = synchronized(lock) {
-        val a = active ?: return lastSnapshot
-        snapshotOf(a, a.scheduler.bootNs(), running = !a.stopping, stopReason = null)
+    /** The running session, or the last one to end in this process. Status readers can omit traces. */
+    fun snapshot(includeTrace: Boolean = true): Snapshot? = synchronized(lock) {
+        val a = active
+        if (a != null) return snapshotOf(a, a.scheduler.bootNs(), !a.stopping, null, includeTrace)
+        val ended = lastSnapshot ?: return null
+        if (includeTrace) ended else ended.copy(streams = ended.streams.map { it.copy(trace = emptyList()) })
     }
 
-    private fun snapshotOf(a: Active, now: Long, running: Boolean, stopReason: String?) = Snapshot(
+    private fun snapshotOf(a: Active, now: Long, running: Boolean, stopReason: String?, includeTrace: Boolean = true) = Snapshot(
         a.id, a.scope, a.provenance, false, a.startNs, now, a.durationS, running, stopReason,
         a.live.values.map {
             StreamView(it.id, it.kind, Kinds.hasTrace(it.kind), it.status, it.detail, it.rows, it.bytes, it.dropped,
-                it.lastDbm, it.lastDbmNs, it.trace.toList())
+                it.lastDbm, it.lastDbmNs, if (includeTrace) it.trace.toList() else emptyList())
         },
         a.markers.toList(),
     )

@@ -80,14 +80,12 @@ class BleScanHub(
     private var restartTask: Cancellable? = null
     private var originNs = 0L
     private var originWallMs = 0L
+    private var nextLocationCheckNs = 0L
     /** The second being filled, counted from [originNs]; -1 while not scanning. */
     private var bucket = -1L
     private var strongest: Int? = null
     private val bucketSet = HashSet<Long>()
     private val allSet = HashSet<Long>()
-    /** Scan starts this session, for T15. */
-    var scanStarts = 0
-        private set
 
     val scanStream: Stream = object : Stream {
         override val id = "ble_scan"
@@ -136,14 +134,21 @@ class BleScanHub(
             port.startScan({ hit -> if (!queue.offer(hit)) overflow.incrementAndGet() }, { code -> scanFailed(code) })
         } catch (_: SecurityException) { setStatus(Status.PERMISSION_NEEDED); return }
         catch (e: Exception) { false }
-        scanStarts++
         if (!ok) { setStatus(Status.ERROR, "scan did not start"); return }
         scanning = true
-        bucket = (scheduler.bootNs() - originNs) / NS_PER_S
+        val nowNs = scheduler.bootNs()
+        bucket = (nowNs - originNs) / NS_PER_S
         strongest = null
         bucketSet.clear()
+        checkLocation(nowNs)
+    }
+
+    /** Lock held, while scanning. Both streams report changes to the Location switch. */
+    private fun checkLocation(nowNs: Long) {
+        nextLocationCheckNs = nowNs + NS_PER_S
         val locOn = try { port.locationOn() } catch (_: Exception) { true }
-        setStatus(if (locOn) Status.RECORDING else Status.LOCATION_OFF)
+        val next = if (locOn) Status.RECORDING else Status.LOCATION_OFF
+        if (status != next) setStatus(next)
     }
 
     private fun scanFailed(code: Int) { synchronized(lock) {
@@ -183,7 +188,9 @@ class BleScanHub(
     private fun drainLoop() {
         synchronized(lock) {
             if (stopped) return
-            drainNow(scheduler.bootNs())
+            val nowNs = scheduler.bootNs()
+            if (scanning && nowNs >= nextLocationCheckNs) checkLocation(nowNs)
+            drainNow(nowNs)
             drainTask = scheduler.schedule(DRAIN_NS) { drainLoop() }
         }
     }

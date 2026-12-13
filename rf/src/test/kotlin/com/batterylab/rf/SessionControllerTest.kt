@@ -7,6 +7,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.io.RandomAccessFile
 import java.nio.file.Files
 
 /** T1: the session state machine. Also R12 (nothing left running) and R18 (two probe lines). */
@@ -93,6 +94,64 @@ class SessionControllerTest {
         assertTrue(rows < limit)
         assertTrue("headers and metadata count too", dir.walkBottomUp().filter { it.isFile }.sumOf { it.length() } <= limit)
         assertEquals(16L * 1024 * 1024, SessionController.SIZE_LIMIT_BYTES)
+    }
+
+    @Test fun finishEnforcesRetentionAfterTheSessionGrows() {
+        val root = newRoot()
+        val (c, sch) = controller(root)
+        try {
+            val older = c.store.newId(sch.wallMs() - 1)
+            val folder = c.store.dir(older).apply { mkdirs() }
+            // A sparse file simulates a nearly full store without writing 200 MB.
+            RandomAccessFile(File(folder, "fixture.dat"), "rw").use {
+                it.setLength(SessionStore.MAX_TOTAL_BYTES - 4_096L)
+            }
+            val recent = c.start(simulated(180)) as StartResult.Started
+            assertEquals(listOf(older, recent.id), c.store.ids())
+            sch.advance(179 * SEC)
+            assertTrue(c.store.sizeOf(older) + c.store.sizeOf(recent.id) > SessionStore.MAX_TOTAL_BYTES)
+            assertTrue(c.running)
+            c.stop()
+            assertEquals(listOf(recent.id), c.store.ids())
+            assertEquals(Keys.STATE_COMPLETE, props(c.store.dir(recent.id))[Keys.STATE])
+        } finally {
+            c.stop()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test fun startupKeepsGoingWhenOneInterruptedSessionCannotBeRewritten() {
+        val root = newRoot()
+        try {
+            val store = SessionStore(root)
+            fun unfinished(time: Long) = store.dir(store.newId(time)).apply {
+                mkdirs()
+                File(this, FileNames.PROPERTIES).writeText("${Keys.STATE}=${Keys.STATE_RECORDING}\n")
+            }
+            val broken = unfinished(10)
+            assertTrue(File(broken, FileNames.PROPERTIES + ".tmp").mkdir())
+            val healthy = unfinished(20)
+            val (c, _) = controller(root)
+            assertFalse(c.running)
+            assertEquals(Keys.STATE_RECORDING, props(broken)[Keys.STATE])
+            assertEquals(Keys.STATE_INTERRUPTED, props(healthy)[Keys.STATE])
+            assertEquals(StopReason.INTERRUPTED, props(healthy)[Keys.STOP_REASON])
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun statusSnapshotOmitsTracesAndKeepsTheOtherFields() {
+        val (c, sch) = controller()
+        c.start(simulated())
+        sch.advance(3 * SEC)
+        fun check() {
+            val full = c.snapshot()!!
+            assertTrue(full.streams.any { it.trace.isNotEmpty() })
+            assertEquals(full.copy(streams = full.streams.map { it.copy(trace = emptyList()) }),
+                c.snapshot(includeTrace = false))
+        }
+        check()
+        c.stop()
+        check()
     }
 
     /** Fails after three seconds through its sink. */

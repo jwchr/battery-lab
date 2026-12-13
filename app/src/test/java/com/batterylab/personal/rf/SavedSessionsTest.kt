@@ -10,6 +10,15 @@ import java.io.File
 class SavedSessionsTest {
     @get:Rule val temp = TemporaryFolder()
 
+    @Test fun activeSessionIsExcludedBeforeCountingAndLimitingRows() {
+        val store = SessionStore(temp.newFolder())
+        val ids = (0L..20L).map { store.newId(it).also { id -> assertTrue(store.dir(id).mkdirs()) } }
+        val snapshot = SavedSessions.load(store, showAll = false, activeId = ids.last())
+        assertEquals(20, snapshot.count)
+        assertEquals(ids.dropLast(1).reversed(), snapshot.rows.map { it.id })
+        assertEquals(21, SavedSessions.load(store, showAll = false).count)
+    }
+
     @Test fun rowKeepsTheOldValuesAndDurationTruncation() {
         val props = mapOf(Keys.START_WALL_MS to "1700000000000", Keys.START_BOOT_NS to "1000000000",
             Keys.END_BOOT_NS to "3500000000", Keys.PROVENANCE to "SIMULATED", Keys.SCOPE to Scope.MY_LINKS.id,

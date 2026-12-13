@@ -9,6 +9,7 @@ internal const val HISTORY_LOAD_ADVICE =
 
 internal const val SETTINGS_SCREEN_UNAVAILABLE = "This phone doesn't have that settings screen."
 internal const val SHARE_UNAVAILABLE = "No app on this phone can share that."
+internal const val FILE_PICKER_UNAVAILABLE = "No file picker app is available on this phone."
 
 internal fun historyLoadMessage(exceptionName: String): String = when (exceptionName) {
     "SQLiteDatabaseCorruptException", "SQLiteDiskIOException", "SQLiteFullException" ->

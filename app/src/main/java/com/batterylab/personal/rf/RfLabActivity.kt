@@ -29,6 +29,7 @@ import android.widget.ListAdapter
 import android.widget.ScrollView
 import android.widget.Toast
 import com.batterylab.personal.Background
+import com.batterylab.personal.FILE_PICKER_UNAVAILABLE
 import com.batterylab.personal.MainActivity
 import com.batterylab.personal.Palette
 import com.batterylab.personal.PollScheduler
@@ -1273,7 +1274,7 @@ class RfLabActivity : StyledActivity() {
 
     private fun pickExport(id: String, includeNames: Boolean) {
         if (!archiveActionsEnabled()) return
-        if (launchSafely {
+        if (launchSafely(FILE_PICKER_UNAVAILABLE) {
                 startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                     .setType("application/zip").putExtra(Intent.EXTRA_TITLE, "rf-session-$id.zip"), EXPORT_ZIP)
             }) {
@@ -1284,7 +1285,7 @@ class RfLabActivity : StyledActivity() {
 
     private fun pickImport() {
         if (!archiveActionsEnabled()) return
-        launchSafely {
+        launchSafely(FILE_PICKER_UNAVAILABLE) {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
                 .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")),
                 IMPORT_ZIP)

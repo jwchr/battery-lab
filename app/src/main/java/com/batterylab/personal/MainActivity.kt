@@ -350,7 +350,9 @@ class MainActivity : StyledActivity() {
         val singleFile = l.singleFile
         val backup = backupCardText(backupOn, l.backupFailCount, l.lastBackupMs?.let { BatteryStore.format(it) },
             singleFile, l.lastBackupMs, System.currentTimeMillis())
-        fun pickFolder() = startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_BACKUP)
+        fun pickFolder() = launchSafely(FILE_PICKER_UNAVAILABLE) {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_BACKUP)
+        }
         section("Backup", backup.title, backup.text, tag = backup.tag).apply {
             if (!backupOn) button("Choose a Drive folder", primary = true) { pickFolder() }
             else {
@@ -509,9 +511,11 @@ class MainActivity : StyledActivity() {
             button("Export full backup · CSV (restorable)") { export() }
             button("Export readings…") { startActivity(Intent(this@MainActivity, RangeExportActivity::class.java)) }
             button("Restore from a backup or export (.csv / .csv.gz)") {
-                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
-                }, RESTORE_CSV)
+                launchSafely(FILE_PICKER_UNAVAILABLE) {
+                    startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
+                    }, RESTORE_CSV)
+                }
             }
             button("Record current phone battery now") {
                 PhoneBattery.read(this@MainActivity, "manual")?.let(::appendReading)
@@ -1259,7 +1263,7 @@ class MainActivity : StyledActivity() {
             type = "text/csv"
             putExtra(Intent.EXTRA_TITLE, "battery-lab-${System.currentTimeMillis()}.csv")
         }
-        startActivityForResult(intent, EXPORT_CSV)
+        launchSafely(FILE_PICKER_UNAVAILABLE) { startActivityForResult(intent, EXPORT_CSV) }
     }
 
     @Deprecated("Legacy result API used to avoid extra runtime dependencies")

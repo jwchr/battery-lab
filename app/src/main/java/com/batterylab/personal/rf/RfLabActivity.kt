@@ -287,7 +287,6 @@ class RfLabActivity : StyledActivity() {
         return true
     }
 
-    private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
 
     private fun guideEvent(event: GuideSteps.Event) {
         val before = guide

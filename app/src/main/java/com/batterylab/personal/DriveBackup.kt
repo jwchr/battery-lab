@@ -62,6 +62,7 @@ object DriveBackup {
 
     fun uri(context: Context): Uri? = PollScheduler.prefs(context).getString(KEY_URI, null)?.let(Uri::parse)
     fun lastBackupMs(context: Context): Long? = PollScheduler.prefs(context).getLong(KEY_LAST, 0L).takeIf { it > 0 }
+    fun failCount(context: Context): Int = PollScheduler.prefs(context).getInt(KEY_FAILS, 0)
 
     /** Turns backup off and releases the held grants, except [keep]. */
     fun disable(context: Context, keep: Uri? = null) {
@@ -117,7 +118,7 @@ object DriveBackup {
         val now = System.currentTimeMillis()
         if (!force && !due(now, last, INTERVAL_MS)) return false
         val prefs = PollScheduler.prefs(context)
-        val fails = prefs.getInt(KEY_FAILS, 0)
+        val fails = failCount(context)
         val wait = if (fails == 0) 0L else minOf(INTERVAL_MS, RETRY_MS shl (fails - 1).coerceAtMost(4))
         if (!force && now - prefs.getLong(KEY_TRY, 0L) in 0 until wait) return false
         prefs.edit().putLong(KEY_TRY, now).apply()

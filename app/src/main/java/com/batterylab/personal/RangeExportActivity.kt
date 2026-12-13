@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.provider.DocumentsContract
 import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
@@ -203,6 +204,7 @@ class RangeExportActivity : StyledActivity() {
                     check(!cancelled)
                     val store = BatteryStore.get(context)
                     val cutoff = store.rangeExportMaxId()
+                    sweepCsvCopies(context.cacheDir, "analysis-")
                     staged = File.createTempFile("analysis-", ".csv", context.cacheDir)
                     staged.bufferedWriter(Charsets.UTF_8).use { writer ->
                         val encoder = RangeExport.Encoder(writer, request)
@@ -235,10 +237,15 @@ class RangeExportActivity : StyledActivity() {
             // The staged file is local; only the provider copy runs here, on its own thread, so a
             // slow provider never delays saves on Background.io.
             Thread({
+                val resolver = context.contentResolver
+                var destinationOpened = false
                 val result = try {
                     check(!cancelled)
                     staged.inputStream().use { input ->
-                        (openTruncating { context.contentResolver.openOutputStream(uri, it) } ?: error("Output unavailable")).use { output ->
+                        val stream = openTruncating { mode ->
+                            resolver.openOutputStream(uri, mode)?.also { destinationOpened = true }
+                        } ?: error("Output unavailable")
+                        stream.use { output ->
                             val buffer = ByteArray(8192)
                             while (true) {
                                 check(!cancelled)
@@ -248,10 +255,18 @@ class RangeExportActivity : StyledActivity() {
                             }
                         }
                     }
+                    check(!cancelled)
                     "Analysis CSV exported. It cannot be restored as a backup."
                 } catch (e: Exception) {
-                    val why = if (cancelled) "cancelled" else e.message ?: e.javaClass.simpleName
-                    "Export failed ($why); the destination may be incomplete. History is unchanged."
+                    val removed = if (destinationOpened) {
+                        try { DocumentsContract.deleteDocument(resolver, uri) }
+                        catch (_: Exception) { false }
+                    } else true
+                    if (!removed) {
+                        android.util.Log.w("BatteryLabExport", "Couldn't remove incomplete CSV")
+                        "The export didn't finish. Delete the incomplete file, then choose Export again."
+                    } else if (cancelled) "Export cancelled."
+                    else "Couldn't save the analysis CSV. Choose Export again."
                 }
                 finally { staged.delete() }
                 Background.onMain { finish(result) }

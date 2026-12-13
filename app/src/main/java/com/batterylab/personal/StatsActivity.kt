@@ -65,6 +65,7 @@ class StatsActivity : StyledActivity() {
         val firmware: String,
         val selfCost: SelfCostSnapshot?,
         val gapNotes: List<GapReasons.GapNote>,
+        val interval: Int,
     )
     internal data class CacheKey(val history: BatteryStore.StatsVersion, val gaps: GapLimits,
                                  val usageGranted: SectionResult<Boolean>, val hiddenApps: SectionResult<String>,
@@ -100,6 +101,8 @@ class StatsActivity : StyledActivity() {
                 if (loaded == null) {
                     body.removeAllViews(); renderTitle()
                     body.addView(label("Couldn't read the stored history. Try again in a moment.", 13f, Palette.quiet))
+                    body.addView(label(HISTORY_LOAD_ADVICE, 13f, Palette.quiet))
+                    body.button("Try again", primary = true) { body.removeAllViews(); render() }
                     return@onMain
                 }
                 show(loaded)
@@ -143,7 +146,7 @@ class StatsActivity : StyledActivity() {
             registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)), CapabilityProbe.firmware(),
             // Not cached: Android's counts move on their own. A phone that refuses just hides the line.
             try { SelfCost.read(this) } catch (_: Exception) { null },
-            GapRecorder.load(this))
+            GapRecorder.load(this), PollScheduler.intervalMinutes(this))
     }
 
     private fun renderTitle() {
@@ -179,7 +182,7 @@ class StatsActivity : StyledActivity() {
         timed("planner") { sectionValue("Will it last?", r.planner, ::renderPlanner) }
         timed("drain") { sectionValue("What's draining it", r.drain) { renderDrain(it, r.now) } }
         timed("nights") { sectionValue("Asleep and idle", r.nights) { renderNights(it, r.now) } }
-        timed("charge times") { sectionValue("How long to charge", r.chargeTimes) { renderChargeTimes(devices, it) } }
+        timed("charge times") { sectionValue("How long to charge", r.chargeTimes) { renderChargeTimes(devices, it, l.interval) } }
         timed("charging") { sectionValue("Charging speed", r.charging, ::renderCharging) }
         timed("audit") { sectionValue("Honesty audit", r.audit, ::renderAudit) }
         timed("forecasts") { sectionValue("Prediction report card", r.forecasts, ::renderForecasts) }
@@ -722,7 +725,7 @@ class StatsActivity : StyledActivity() {
         }, icon)
     }
 
-    private fun renderChargeTimes(devices: List<Triple<String, String, Int>>, prep: StatsPrecomputer.ChargeTiming) {
+    private fun renderChargeTimes(devices: List<Triple<String, String, Int>>, prep: StatsPrecomputer.ChargeTiming, interval: Int) {
         val times = prep.times
         if (times.all { it == null }) {
             section("How long to charge", "Collecting…", "Needs a charge watched while the device is on its charger.")
@@ -757,7 +760,7 @@ class StatsActivity : StyledActivity() {
                 "Each crossing time is interpolated between the readings either side, then the median per 10% step is taken. " +
                     "Spans like 0 → 100% are measured directly when a charge covered them, otherwise added up from the steps; " +
                     "steps below the lowest one seen borrow its time.",
-                "${prep.count} charges in all. Readings come every 15 minutes, so a " +
+                "${prep.count} charges in all. Readings come every ${PollScheduler.intervalLabel(interval)}, so a " +
                     "fast-charging Ring may cross several steps between two readings; those steps share the time evenly.")
         }
     }
@@ -1142,20 +1145,24 @@ class StatsActivity : StyledActivity() {
             setText(if (rateIsSet) f1(rate) else "")
             hint = "for example ${f1(DEFAULT_CENTS_PER_KWH)}"
         }
-        android.app.AlertDialog.Builder(this)
+        val dialog = android.app.AlertDialog.Builder(this)
             .setTitle("Your electricity rate")
             .setMessage("Cents per kWh, all charges included: your bill's total divided by the kWh used.")
             .setView(LinearLayout(this).apply { setPadding(dp(20), 0, dp(20), 0); addView(input, LinearLayout.LayoutParams(-1, -2)) })
-            .setPositiveButton("Save") { _, _ ->
-                val v = input.text.toString().trim().replace(',', '.').toDoubleOrNull()
-                if (v != null && v in 1.0..200.0) {
-                    PollScheduler.prefs(this).edit().putFloat(KEY_CENTS_PER_KWH, v.toFloat()).apply()
-                    render()
-                } else android.widget.Toast.makeText(this, "Enter cents per kWh between 1 and 200", android.widget.Toast.LENGTH_LONG).show()
-            }
+            .setPositiveButton("Save", null)
             .setNeutralButton("Use default") { _, _ -> PollScheduler.prefs(this).edit().remove(KEY_CENTS_PER_KWH).apply(); render() }
             .setNegativeButton("Cancel", null)
             .show()
+        dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val v = input.text.toString().trim().replace(',', '.').toDoubleOrNull()
+            if (v == null || v !in 1.0..200.0) {
+                input.error = "Enter cents per kWh between 1 and 200"
+                return@setOnClickListener
+            }
+            PollScheduler.prefs(this).edit().putFloat(KEY_CENTS_PER_KWH, v.toFloat()).apply()
+            dialog.dismiss()
+            render()
+        }
     }
 
     /** Pick apps to count as "Other". Already-hidden apps are never listed by name. */

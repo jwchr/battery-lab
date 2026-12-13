@@ -297,15 +297,18 @@ class Audit2BugsTest {
         val home = source("MainActivity.kt")
         val read = home.substringAfter("button(\"Read Ring battery now\")").substringBefore("button(")
         assertTrue(read.contains("synchronized(PollScheduler.experimentLock)"))
-        assertTrue(read.contains("!pendingAfterRetiringExpired(applicationContext) && ExperimentEndpoint.bleAllowed("))
+        assertTrue(read.indexOf("if (startPendingNow()) false") in 0 until read.indexOf("store.activeExperiment()"))
+        assertTrue(read.contains("!pendingAfterRetiringExpired(applicationContext) && ExperimentEndpoint.bleAllowed(mode)"))
         assertTrue(read.contains("if (allowed && !startPendingNow()) readRing"))
     }
 
     @Test fun ringChoiceAndMonitoringSwitchAreRefusedWhileATestIsStarting() {
         val home = source("MainActivity.kt")
         val choose = home.substringAfter("Choose your already-paired Galaxy Ring").substringBefore("Background.onMain")
-        assertTrue(choose.contains("if (pendingAfterRetiringExpired(app) || store.activeExperiment() != null) false"))
-        val toggle = home.substringAfter("Enable Ring monitoring (every").substringBefore("Background.onMain")
+        assertTrue(choose.indexOf("if (startPendingNow()) false") in 0 until choose.indexOf("store.activeExperiment()"))
+        assertTrue(choose.contains("if (pendingAfterRetiringExpired(app) || active != null) false"))
+        val toggle = home.substringAfter("private fun setRingMonitoring(").substringBefore("Background.onMain")
+        assertTrue(toggle.indexOf("if (startPendingNow()) false") in 0 until toggle.indexOf("store.activeExperiment()"))
         assertTrue(toggle.contains("(!pendingAfterRetiringExpired(app) &&"))
     }
 
@@ -328,8 +331,9 @@ class Audit2BugsTest {
     }
 
     @Test fun monitoringButtonAppliesTheShownAction() {
-        val toggle = source("MainActivity.kt").substringAfter("Enable Ring monitoring (every").substringBefore("Background.onMain")
-        assertTrue(toggle.contains("val enable = !l.ringEnabled"))
+        val home = source("MainActivity.kt")
+        assertTrue(home.substringAfter("Enable Ring monitoring (every").contains("setRingMonitoring(!l.ringEnabled)"))
+        val toggle = home.substringAfter("private fun setRingMonitoring(").substringBefore("Background.onMain")
         assertTrue(toggle.contains("PollScheduler.setRingEnabled(app, enable)"))
         assertFalse(toggle.contains("!PollScheduler.ringEnabled(app)"))
     }

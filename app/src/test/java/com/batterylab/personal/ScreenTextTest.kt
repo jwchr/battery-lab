@@ -9,8 +9,10 @@ import java.util.Locale
 import java.util.TimeZone
 
 class ScreenTextTest {
+    private val now = Instant.parse("2026-12-09T12:00:00Z").toEpochMilli()
+
     @Test fun backupOffOffersSetupEvenWithAnOldFailure() {
-        val card = backupCardText(false, 2, "Monday", singleFile = false)
+        val card = backupCardText(false, 2, "Monday", singleFile = false, now - 49 * 3_600_000L, now)
         assertEquals("Keep a copy in Google Drive.", card.title)
         assertEquals(null, card.tag)
         assertTrue(card.text.startsWith("Pick a folder in Google Drive once"))
@@ -18,23 +20,61 @@ class ScreenTextTest {
     }
 
     @Test fun healthyBackupShowsSaveStatusAndRetention() {
-        val folder = backupCardText(true, 0, "Monday", singleFile = false)
+        val folder = backupCardText(true, 0, "Monday", singleFile = false, now - 3_600_000L, now)
         assertEquals("Backing up to your Drive.", folder.title)
         assertEquals("On", folder.tag)
         assertTrue(folder.text.startsWith("Last saved Monday. Updated about twice a day"))
         assertTrue(folder.text.endsWith("The newest 2 copies are kept."))
-        val single = backupCardText(true, 0, null, singleFile = true)
+        val single = backupCardText(true, 0, null, singleFile = true, null, now)
         assertTrue(single.text.startsWith("Waiting for the first save. Each save replaces the one file"))
     }
 
     @Test fun failedBackupOffersRecoveryAndShowsAnyLastSave() {
         val recovery = "Tap Back up now to try again. If it fails again, the Drive folder may be gone: " +
             "tap Stop backing up, then choose the folder again."
-        val card = backupCardText(true, 2, "Monday", singleFile = false)
+        val card = backupCardText(true, 2, "Monday", singleFile = false, now - 49 * 3_600_000L, now)
         assertEquals("The last backup didn't save.", card.title)
         assertEquals("Check", card.tag)
         assertEquals("$recovery Last saved Monday.", card.text)
-        assertEquals(recovery, backupCardText(true, 1, null, singleFile = true).text)
+        assertEquals(recovery, backupCardText(true, 1, null, singleFile = true, null, now).text)
+    }
+
+    @Test fun backupChecksOnlyAfterTwoDaysWithoutASave() {
+        val at47Hours = backupCardText(true, 0, "Monday", singleFile = false, now - 47 * 3_600_000L, now)
+        val at48Hours = backupCardText(true, 0, "Monday", singleFile = false, now - 48 * 3_600_000L, now)
+        val at49Hours = backupCardText(true, 0, "Monday", singleFile = false, now - 49 * 3_600_000L, now)
+        assertEquals("On", at47Hours.tag)
+        assertEquals("On", at48Hours.tag)
+        assertEquals("Check", at49Hours.tag)
+        assertEquals("Tap Back up now to save a fresh copy. Last saved Monday.", at49Hours.text)
+    }
+
+    @Test fun storageFailuresGiveStepsToReopenHistory() {
+        val expected = "Battery Lab couldn't open its saved history. Your phone may be low on storage. " +
+            "Free some space, then reopen the app."
+        for (name in listOf("SQLiteDatabaseCorruptException", "SQLiteDiskIOException", "SQLiteFullException")) {
+            assertEquals(name, expected, historyLoadMessage(name))
+        }
+    }
+
+    @Test fun otherLoadFailuresAskTheUserToRetry() {
+        assertEquals("Couldn't read the stored history. Try again in a moment.",
+            historyLoadMessage("SQLiteDatabaseLockedException"))
+    }
+
+    @Test fun intentFailuresUseTheMessageForTheAction() {
+        assertEquals("This phone doesn't have that settings screen.", SETTINGS_SCREEN_UNAVAILABLE)
+        assertEquals("No app on this phone can share that.", SHARE_UNAVAILABLE)
+    }
+
+    @Test fun experimentStatusDistinguishesRunningSetAsideAndCompletedTests() {
+        val experiment = Experiment(1, "ring", "baseline", 1L, 85, null, null)
+        val running = ExperimentResult(experiment, null, null, "Still running")
+        assertEquals("(still running)", experimentStatusText(running))
+        assertEquals("(set aside)", experimentStatusText(running.copy(experiment = experiment.copy(abandonedMs = 2L))))
+        val ended = running.copy(experiment = experiment.copy(endMs = 2L, endPct = 79))
+        assertEquals("(set aside: Charged during the run)", experimentStatusText(ended.copy(quarantine = "Charged during the run")))
+        assertEquals("(1.25 pp/hour)", experimentStatusText(ended.copy(quarantine = null, endpointRate = 1.25)))
     }
 
     @Test fun readingSourcesUseFriendlyLabels() {
@@ -51,7 +91,7 @@ class ScreenTextTest {
         val start = Instant.parse("2026-12-05T04:50:00Z").toEpochMilli()
         val sixDaysLater = start + 6 * 86_400_000L
         val zone = TimeZone.getTimeZone("America/New_York")
-        assertEquals("FRI 11:50PM", batteryLifeStartLabel(start, sixDaysLater - 1, Locale.US, zone))
+        assertEquals("FRI 11PM", batteryLifeStartLabel(start, sixDaysLater - 1, Locale.US, zone))
         assertEquals("DEC 4", batteryLifeStartLabel(start, sixDaysLater, Locale.US, zone))
     }
 

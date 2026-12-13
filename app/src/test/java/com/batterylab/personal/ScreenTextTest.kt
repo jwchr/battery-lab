@@ -69,7 +69,7 @@ class ScreenTextTest {
 
     @Test fun experimentStatusDistinguishesRunningSetAsideAndCompletedTests() {
         val experiment = Experiment(1, "ring", "baseline", 1L, 85, null, null)
-        val running = ExperimentResult(experiment, null, null, 0, "Still running")
+        val running = ExperimentResult(experiment, null, null, "Still running")
         assertEquals("(still running)", experimentStatusText(running))
         assertEquals("(set aside)", experimentStatusText(running.copy(experiment = experiment.copy(abandonedMs = 2L))))
         val ended = running.copy(experiment = experiment.copy(endMs = 2L, endPct = 79))

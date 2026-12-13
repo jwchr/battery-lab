@@ -7,6 +7,9 @@ import com.google.android.gms.wearable.DataMapItem
 import com.google.android.gms.wearable.Wearable
 import com.google.android.gms.wearable.WearableListenerService
 
+internal fun validWatchTimestamp(timeMs: Long, nowMs: Long): Boolean =
+    timeMs > 0 && timeMs - nowMs <= 10 * 60_000L
+
 /** Receives a Watch8 battery snapshot from the separately installed Wear OS companion. */
 class WatchReceiver : WearableListenerService() {
     override fun onDataChanged(events: DataEventBuffer) {
@@ -23,7 +26,7 @@ class WatchReceiver : WearableListenerService() {
             val pct = data.getInt("percent", -1)
             if (pct !in 0..100) return@forEachIsolated
             val ts = data.getLong("time_ms", 0L)
-            if (ts <= 0) return@forEachIsolated
+            if (!validWatchTimestamp(ts, System.currentTimeMillis())) return@forEachIsolated
             val model = data.getString("model") ?: "Watch"
             val identifier = "watch:$model"
             store.appendIfNew(Reading(identifier, ts, pct, data.getBoolean("charging"), "wear_os"))

@@ -215,6 +215,19 @@ class BatteryStorePersistenceTest {
         assertEquals(after, snapshot(target))
     }
 
+    @Test fun cutOffReadingDoesNotBlockTheCompleteReadingOnRetry() {
+        val header = "kind,device,mode_or_source,timestamp_utc,percentage,charging\n"
+        val first = "reading,phone,android,${RangeExport.utc(100)},51,true\n"
+        val cutOff = "reading,phone,android,${RangeExport.utc(200)},6"
+        assertEquals(1 to 0, store.importCsv(StringReader(header + first + cutOff)))
+        assertEquals(100L, store.latest("phone")?.timeMs)
+
+        val complete = header + first + cutOff + "2,false\n"
+        assertEquals(1 to 0, store.importCsv(StringReader(complete)))
+        assertEquals(62, store.latest("phone")?.percent)
+        assertEquals(0 to 0, store.importCsv(StringReader(complete)))
+    }
+
     @Test fun upgradingVersionSevenKeepsEveryRowAndAddsNullRemovalMarks() {
         seed()
         val before = snapshot()
@@ -321,8 +334,9 @@ class BatteryStorePersistenceTest {
         assertTrue(store.abandonExperiment(original.id, "synthetic"))
         store.deleteJournal(note.id)
         val marked = backup()
-        store.startExperiment(original.device, original.mode,
-            Reading(original.device, original.startMs, original.startPct, false, "synthetic"))
+        // A legacy restart could reuse the start time of a test it replaced.
+        store.writableDatabase.execSQL("INSERT INTO experiments(device,mode,start_ms,start_pct) VALUES(?,?,?,?)",
+            arrayOf<Any>(original.device, original.mode, original.startMs, original.startPct))
         store.addJournal(note.device, note.category, note.title, note.timeMs)
         val restarted = store.activeExperiment()
         val newNote = store.journal().single()
@@ -332,6 +346,18 @@ class BatteryStorePersistenceTest {
         assertEquals(before, snapshot())
         assertEquals(restarted, store.activeExperiment())
         assertEquals(newNote, store.journal().single())
+    }
+
+    @Test fun restartingWithTheSameReadingSurvivesRestore() {
+        val reading = Reading("phone", 100, 50, false, "synthetic")
+        store.startExperiment(reading.device, "baseline", reading)
+        val original = store.activeExperiment()!!
+        assertTrue(store.abandonExperiment(original.id, "synthetic"))
+        store.startExperiment(reading.device, original.mode, reading)
+
+        val fresh = newStore()
+        assertEquals(0 to 2, fresh.importCsv(StringReader(backup())))
+        assertEquals(101L, fresh.activeExperiment()?.startMs)
     }
 
     @Test fun interruptedChunkRetryRetainsCommittedRowsAndDoesNotDuplicate() {
@@ -442,7 +468,8 @@ class BatteryStorePersistenceTest {
         val lines = backup().lines().filter { it.isNotEmpty() }
         val (finished, rest) = lines.drop(1).partition { it.startsWith("experiment,") }
         // 2,000 new readings put one chunk commit before the finished test's row.
-        val bulk = (0 until 2000).map { i -> "reading,phone,android,${RangeExport.utc(1_000_000L + i * 1000L)},50" }
+        val blanks = ",".repeat(BatteryStore.EXPORT_COLUMNS.size - 5)
+        val bulk = (0 until 2000).map { i -> "reading,phone,android,${RangeExport.utc(1_000_000L + i * 1000L)},50$blanks" }
         val csv = (listOf(lines.first()) + rest + bulk + finished).joinToString("\n", postfix = "\n")
         var boundaries = 0
         val (added, experiments) = target.importCsv(StringReader(csv)) {

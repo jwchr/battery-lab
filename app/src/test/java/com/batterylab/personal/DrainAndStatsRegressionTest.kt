@@ -27,8 +27,17 @@ class DrainAndStatsRegressionTest {
     }
 
     @Test fun csvParsesUtcTimestamps() {
-        assertEquals(0L, CsvCodec.parseUtc("1970-01-01T00:00:00.000Z"))
-        assertNull(CsvCodec.parseUtc("yesterday"))
+        val parseTime = CsvCodec.utcParser()
+        assertEquals(0L, parseTime("1970-01-01T00:00:00.000Z"))
+        assertNull(parseTime("yesterday"))
+    }
+
+    @Test fun csvRecordNeedsAllFieldsFromItsOwnHeader() {
+        val header = CsvCodec.parseLine("kind,device,mode_or_source,timestamp_utc,percentage,charging")
+        val row = "reading,phone,android,2024-01-01T00:00:00.000Z,5"
+        assertFalse(CsvCodec.hasAllFields(CsvCodec.parseLine(row), header.size))
+        assertTrue(CsvCodec.hasAllFields(CsvCodec.parseLine(row + "0,"), header.size))
+        assertTrue(CsvCodec.hasAllFields(CsvCodec.parseLine(row + "0"), header.dropLast(1).size))
     }
 
     @Test fun qualityFlagsMarkRepeatsWidgetAgeAndCounterJumps() {

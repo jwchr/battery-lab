@@ -30,6 +30,7 @@ class RestoreRemovalTest {
 
     @Test fun backupMarksRoundTripAsOptionalUtcColumns() {
         val header = BatteryStore.EXPORT_COLUMNS
+        val parseTime = CsvCodec.utcParser()
         assertEquals(listOf("abandoned_utc", "deleted_utc"), header.takeLast(2))
         val oldHeader = header.dropLast(2)
         val experimentFields = ContextRows.experimentFields(experiment.copy(abandonedMs = 2345), RangeExport::utc)
@@ -41,16 +42,16 @@ class RestoreRemovalTest {
         }
         val run = read(header, experimentFields)
         assertEquals("1970-01-01T00:00:02.345Z", run.getValue("abandoned_utc"))
-        assertEquals(2345L, run.getValue("abandoned_utc").let(CsvCodec::parseUtc))
+        assertEquals(2345L, parseTime(run.getValue("abandoned_utc")))
         assertNull(run["end_timestamp_utc"])
         assertNull(run["deleted_utc"])
         val journal = read(header, journalFields)
         assertEquals("1970-01-01T00:00:03.456Z", journal.getValue("deleted_utc"))
-        assertEquals(note.copy(id = 0, deletedMs = 3456), ContextRows.journal(journal::get, CsvCodec::parseUtc))
+        assertEquals(note.copy(id = 0, deletedMs = 3456), ContextRows.journal(journal::get, parseTime))
         assertNull(journal["abandoned_utc"])
         assertNull(read(oldHeader, experimentFields)["abandoned_utc"])
         val oldJournal = read(oldHeader, journalFields)
-        assertEquals(note.copy(id = 0), ContextRows.journal(oldJournal::get, CsvCodec::parseUtc))
+        assertEquals(note.copy(id = 0), ContextRows.journal(oldJournal::get, parseTime))
     }
 
     @Test fun visibleQueriesAndEndGuardsExcludeRemovedRows() {

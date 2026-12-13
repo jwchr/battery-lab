@@ -32,8 +32,9 @@ class BatteryStorePersistenceTest {
     private var databaseOpens = 0
     private lateinit var store: BatteryStore
 
-    private fun newStore(allowOpen: Boolean = true): BatteryStore {
+    private fun newStore(allowOpen: Boolean = true, beforeOpen: (File) -> Unit = {}): BatteryStore {
         val dbDir = File(dir, "db-${stores.size}").apply { mkdirs() }
+        beforeOpen(File(dbDir, "battery_lab.db"))
         val isolated = object : ContextWrapper(context) {
             override fun getApplicationContext(): Context = this
             override fun getDatabasePath(name: String): File = File(dbDir, name)
@@ -212,6 +213,125 @@ class BatteryStorePersistenceTest {
         val after = snapshot(target)
         assertEquals(0 to 0, target.importCsv(StringReader(old)))
         assertEquals(after, snapshot(target))
+    }
+
+    @Test fun upgradingVersionSevenKeepsEveryRowAndAddsNullRemovalMarks() {
+        seed()
+        val before = snapshot()
+        val upgraded = newStore { file ->
+            // Start with the seeded history, then remove just the v8 columns from its disposable copy.
+            store.writableDatabase.execSQL("VACUUM INTO ?", arrayOf(file.path))
+            SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE).use { v7 ->
+                v7.execSQL("ALTER TABLE experiments DROP COLUMN abandoned_ms")
+                v7.execSQL("ALTER TABLE context_journal DROP COLUMN deleted_ms")
+                v7.version = 7
+            }
+        }
+        assertEquals(8, upgraded.readableDatabase.version)
+        assertEquals(before, snapshot(upgraded))
+        assertNull(upgraded.activeExperiment()!!.abandonedMs)
+        assertNull(upgraded.journal().single().deletedMs)
+    }
+
+    @Test fun olderRestoreKeepsRemovalsAndLeavesRingMonitoringOn() {
+        seed()
+        val oldBackup = backup().lineSequence().filter { it.isNotEmpty() }
+            .joinToString("\n", postfix = "\n") { it.substringBeforeLast(',').substringBeforeLast(',') }
+        val start = store.activeExperiment()!!
+        val note = store.journal().single()
+        val before = store.statsVersion()
+        assertTrue(store.abandonExperiment(start.id, "synthetic"))
+        val abandoned = store.statsVersion()
+        assertEquals(before.abandonedCount + 1, abandoned.abandonedCount)
+        assertFalse(store.finishExperiment(start.id, Reading(start.device, 200, 45, false, "synthetic")))
+        store.deleteJournal(note.id)
+        assertEquals(abandoned.deletedCount + 1, store.statsVersion().deletedCount)
+        val removedBackup = backup()
+        assertFalse(store.abandonExperiment(start.id, "synthetic repeat"))
+        store.deleteJournal(note.id)
+        assertEquals(removedBackup, backup())
+
+        assertEquals(0 to 0, store.importCsv(StringReader(oldBackup)))
+        assertEquals(removedBackup, backup())
+        assertTrue(store.experiments().isEmpty())
+        assertTrue(store.journal().isEmpty())
+
+        val prefsName = "removal-test-${System.nanoTime()}"
+        val isolated = object : ContextWrapper(context) {
+            override fun getSharedPreferences(name: String, mode: Int) = context.getSharedPreferences(prefsName, mode)
+        }
+        try {
+            PollScheduler.prefs(isolated).edit().putBoolean(PollScheduler.RING_ENABLED, true).apply()
+            PollScheduler.setRingBeforeTest(isolated, true)
+            PollScheduler.afterImport(isolated, store)
+            PollScheduler.abandonOverdueTest(isolated, store, start.startMs + ExperimentEndpoint.MAX_RUN_MS + 1)
+            assertTrue(PollScheduler.ringEnabled(isolated))
+            assertEquals(true, PollScheduler.ringBeforeTest(isolated))
+        } finally {
+            context.deleteSharedPreferences(prefsName)
+        }
+
+        store.startExperiment(start.device, "baseline", Reading(start.device, 300, 49, false, "synthetic"))
+        assertEquals(300L, store.activeExperiment()?.startMs)
+        assertEquals(1, store.experiments().size)
+    }
+
+    @Test fun newerBackupAppliesMarksAndKeepsExistingFinishAndFirstMarks() {
+        seed()
+        val visible = backup()
+        val newer = newStore()
+        newer.importCsv(StringReader(visible))
+        assertTrue(newer.abandonExperiment(newer.activeExperiment()!!.id, "synthetic"))
+        newer.deleteJournal(newer.journal().single().id)
+        val marked = backup(newer)
+        val before = store.statsVersion()
+
+        assertEquals(0 to 0, store.importCsv(StringReader(marked)))
+        assertEquals(before.abandonedCount + 1, store.statsVersion().abandonedCount)
+        assertEquals(before.deletedCount + 1, store.statsVersion().deletedCount)
+        assertNull(store.activeExperiment())
+        assertTrue(store.journal().isEmpty())
+        assertEquals(marked, backup())
+        assertEquals(0 to 0, store.importCsv(StringReader(visible)))
+        assertEquals(marked, backup())
+
+        val fresh = newStore()
+        fresh.startExperiment("ring", "monitoring", Reading("ring", 300, 49, false, "synthetic"))
+        assertEquals(2 to 1, fresh.importCsv(StringReader(marked)))
+        assertEquals("monitoring", fresh.activeExperiment()?.mode)
+        assertTrue(fresh.journal().isEmpty())
+        assertEquals(1L, fresh.statsVersion().abandonedCount)
+
+        val finished = newStore()
+        finished.importCsv(StringReader(visible))
+        val run = finished.activeExperiment()!!
+        assertTrue(finished.finishExperiment(run.id, Reading(run.device, 200, 45, false, "synthetic")))
+        val completed = backup(finished)
+        assertEquals(0 to 0, finished.importCsv(StringReader(marked)))
+        assertEquals(200L, finished.experiments().single().endMs)
+        assertEquals(0L, finished.statsVersion().abandonedCount)
+        assertEquals(0 to 0, store.importCsv(StringReader(completed)))
+        assertEquals(marked, backup())
+    }
+
+    @Test fun restoringTheSameMarksDoesNotHideNewRowsWithTheSameKey() {
+        seed()
+        val original = store.activeExperiment()!!
+        val note = store.journal().single()
+        assertTrue(store.abandonExperiment(original.id, "synthetic"))
+        store.deleteJournal(note.id)
+        val marked = backup()
+        store.startExperiment(original.device, original.mode,
+            Reading(original.device, original.startMs, original.startPct, false, "synthetic"))
+        store.addJournal(note.device, note.category, note.title, note.timeMs)
+        val restarted = store.activeExperiment()
+        val newNote = store.journal().single()
+        val before = snapshot()
+
+        assertEquals(0 to 0, store.importCsv(StringReader(marked)))
+        assertEquals(before, snapshot())
+        assertEquals(restarted, store.activeExperiment())
+        assertEquals(newNote, store.journal().single())
     }
 
     @Test fun interruptedChunkRetryRetainsCommittedRowsAndDoesNotDuplicate() {

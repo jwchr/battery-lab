@@ -38,4 +38,16 @@ class CloudRestoreHoldTest {
         assertFalse(CloudBackupAgent.replacesHeld(rows(held), rows(fresh)))
         assertEquals(0, rows(""))
     }
+
+    @Test fun futureDatedSkipsKeepTheRestorePendingAndCountATry() {
+        val clockBehind = CsvImportResult(10, 1, mapOf(CsvImportSkip.TOO_FAR_IN_FUTURE to 4, CsvImportSkip.EXISTING to 2))
+        assertEquals(1, CloudBackupAgent.triesAfterFutureSkips(clockBehind, tries = 0))
+        assertEquals(3, CloudBackupAgent.triesAfterFutureSkips(clockBehind, tries = 2))
+    }
+
+    @Test fun otherSkipsFinishTheRestore() {
+        val clean = CsvImportResult(10, 1, mapOf(CsvImportSkip.EXISTING to 2, CsvImportSkip.DAMAGED to 1))
+        assertEquals(null, CloudBackupAgent.triesAfterFutureSkips(clean, tries = 0))
+        assertEquals(null, CloudBackupAgent.triesAfterFutureSkips(CsvImportResult(0, 0, emptyMap()), tries = 1))
+    }
 }

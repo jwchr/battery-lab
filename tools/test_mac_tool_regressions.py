@@ -57,6 +57,8 @@ class DashboardRegressionTest(unittest.TestCase):
         self.assertEqual(200, status(f"127.0.0.1:{port}"))
         self.assertEqual(200, status(f"localhost:{port}"))
         self.assertEqual(403, status(f"attacker.example:{port}"))
+        self.assertEqual(200, status(f"LocalHost:{port}"))  # host names are case-insensitive
+        self.assertEqual(403, status(f"localhost.attacker.example:{port}"))
 
     def test_clamped_errors_and_special_path(self):
         page = self.dashboard.page()

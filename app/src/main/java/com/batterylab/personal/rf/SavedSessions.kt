@@ -24,8 +24,8 @@ internal object SavedSessions {
             if (props?.get(Keys.IMPORTED) == "true") " · IMPORTED" else "", bytes)
     }
 
-    fun load(store: SessionStore, showAll: Boolean): Snapshot {
-        val ids = store.ids().reversed()
+    fun load(store: SessionStore, showAll: Boolean, activeId: String? = null): Snapshot {
+        val ids = store.ids().asReversed().filter { it != activeId }
         return Snapshot(ids.size, (if (showAll) ids else ids.take(20)).map { id ->
             val props = try { Props.parse(File(store.dir(id), FileNames.PROPERTIES).readText()) } catch (_: Exception) { null }
             row(id, props, store.sizeOf(id))

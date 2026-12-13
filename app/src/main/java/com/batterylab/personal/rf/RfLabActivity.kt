@@ -17,6 +17,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
@@ -24,6 +25,7 @@ import android.view.WindowManager
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ListAdapter
 import android.widget.ScrollView
 import android.widget.Toast
 import com.batterylab.personal.Background
@@ -54,6 +56,7 @@ import com.batterylab.rf.Scope
 import com.batterylab.rf.SessionArchive
 import com.batterylab.rf.SessionController
 import com.batterylab.rf.SessionResult
+import com.batterylab.rf.Snapshot
 import com.batterylab.rf.SimulatedStream
 import com.batterylab.rf.StartRequest
 import com.batterylab.rf.StartResult
@@ -200,6 +203,7 @@ class RfLabActivity : StyledActivity() {
         super.onResume()
         // A session that ended while the screen was paused still gets its result card.
         val running = rf.running
+        syncScreenOn(running)
         showEndedResult(running)
         wasRunning = running
         observeGuideSession()
@@ -221,11 +225,11 @@ class RfLabActivity : StyledActivity() {
      * refusal kept from a rotated-away screen), a running or stopping session, a session that just
      * ended and still needs its result card, or the phone test guide with its timers.
      */
-    private fun needsTick() = starting || orphanRefusal != null || rf.running || stopRequested || wasRunning || guide.active
+    private fun needsTick() = starting || orphanRefusal != null || rf.running || stopRequested || wasRunning || guide.needsTick
 
     /** Starts the tick if this screen is in front and it is not already running. */
     private fun ensureTicking() {
-        if (!inForeground || ticking) return
+        if (!inForeground || ticking || !needsTick()) return
         ticking = true
         main.post(refresh)
     }
@@ -236,6 +240,9 @@ class RfLabActivity : StyledActivity() {
         guideBluetooth.stop()
         // Rotation keeps the session; leaving the screen ends it (R11), off the main thread.
         if (!isChangingConfigurations) {
+            deviceBox?.removeAllViews()
+            devicesFilledBox = null
+            devicesShown = null
             // Cancels a start still waiting on the background thread, even one a rotated-away screen queued.
             ++startGeneration
             orphanRefusal = null
@@ -268,10 +275,10 @@ class RfLabActivity : StyledActivity() {
         observeGuideSession()
         guideEvent(GuideSteps.Tick(System.currentTimeMillis()))
         fillGuideSession()
-        if (running) fillLive()
-        if (!wasRunning && running) render()
+        if (running) {
+            if (!wasRunning) render() else fillLive()
+        }
         if (showEndedResult(running)) render()
-        if (!running) RfRuntime.liveTable = null
         wasRunning = running
     }
 
@@ -296,6 +303,7 @@ class RfLabActivity : StyledActivity() {
             updated.copy(stepStartedAtMs = System.currentTimeMillis()) else updated
         if (after == before) return
         guide = after
+        if (before.needsTick != after.needsTick) watchGuideBluetooth()
         if (GuideSteps.save(after) != GuideSteps.save(before)) saveGuide()
         val moved = after.current != before.current || after.subStep != before.subStep
         val backedToStart = event is GuideSteps.Back && GuideSteps.page(after).primary?.action is GuideSteps.Action.Start
@@ -304,7 +312,8 @@ class RfLabActivity : StyledActivity() {
             stopGuideSession()
         if (after.current != before.current || after.done != before.done || after.skipped != before.skipped)
             guideList?.let { fillGuideList(it) }
-        if (moved || after.retryWalk != before.retryWalk || after.walkNumber != before.walkNumber || after.answers != before.answers)
+        if (moved || after.active != before.active || after.retryWalk != before.retryWalk ||
+            after.walkNumber != before.walkNumber || after.answers != before.answers)
             render(scrollToTop = moved)
     }
 
@@ -315,7 +324,10 @@ class RfLabActivity : StyledActivity() {
     }
 
     private fun watchGuideBluetooth() {
-        if (!guide.active || !visible) return
+        if (!guide.needsTick || !visible) {
+            guideBluetooth.stop()
+            return
+        }
         guideBluetooth.start(main) { on ->
             observeGuideSession()
             guideEvent(GuideSteps.BluetoothChanged(on, System.currentTimeMillis()))
@@ -324,11 +336,11 @@ class RfLabActivity : StyledActivity() {
 
     /** Read the existing snapshot and Location switch only. Never starts a session or a radio. */
     private fun observeGuideSession() {
-        if (!guide.active) return
+        if (!guide.needsTick) return
         val location = try {
             (getSystemService(LOCATION_SERVICE) as LocationManager).isLocationEnabled
         } catch (_: Exception) { null }
-        val snap = rf.snapshot()?.takeIf { it.running && it.provenance == Provenance.LIVE && !it.imported }
+        val snap = rf.snapshot(includeTrace = false)?.takeIf { it.running && it.provenance == Provenance.LIVE && !it.imported }
         if (snap == null || snap.id != guideSessionId) {
             val hadSession = guideSessionId != null
             guideSessionId = null
@@ -366,7 +378,7 @@ class RfLabActivity : StyledActivity() {
     }
 
     private fun refreshGuideHistory() {
-        if (!guide.active) return
+        if (!guide.needsTick) return
         val since = guide.startedAtMs
         val (dayStart, dayEnd) = todayBounds()
         guideDay = dayStart
@@ -403,7 +415,9 @@ class RfLabActivity : StyledActivity() {
                 addView(label("seconds", 16f))
                 fillGuideSession()
             }
-            if (!guide.finished) {
+            if (guide.finished) {
+                page.primary?.let { close -> button(close.label, primary = true) { guideTap(close.action) } }
+            } else {
                 val primary = page.primary
                 addView(makeButton(primary?.label ?: "Please wait", primary = true) {
                     primary?.let { guideTap(it.action) }
@@ -486,7 +500,7 @@ class RfLabActivity : StyledActivity() {
 
     private fun fillGuideLiveStatus() {
         val view = guideLiveStatus ?: return
-        val snap = rf.snapshot()?.takeIf { it.running && it.provenance == Provenance.LIVE && !it.imported }
+        val snap = rf.snapshot(includeTrace = false)?.takeIf { it.running && it.provenance == Provenance.LIVE && !it.imported }
         view.text = if (guide.current == 3) {
             val location = if (!guide.locationKnown) "Location status is unavailable."
                 else if (guide.locationOn) "Location is on." else "Location is off."
@@ -524,6 +538,7 @@ class RfLabActivity : StyledActivity() {
                 return
             }
             guide = GuideSteps.start(System.currentTimeMillis())
+            showAllRfLab = false
             if (rf.running) stopGuideSession()
             saveGuide()
             watchGuideBluetooth()
@@ -549,7 +564,7 @@ class RfLabActivity : StyledActivity() {
                         guide = GuideSteps.start(System.currentTimeMillis())
                         guideSessionId = null
                         if (rf.running) stopGuideSession()
-                        saveGuide(); observeGuideSession(); refreshGuideHistory(); render(); openGuideSteps()
+                        saveGuide(); watchGuideBluetooth(); observeGuideSession(); refreshGuideHistory(); render(); openGuideSteps()
                     }.setNegativeButton("Cancel", null).show()
             }.create().apply {
                 setOnDismissListener { if (guideList === list) guideList = null }
@@ -582,17 +597,19 @@ class RfLabActivity : StyledActivity() {
         body.removeAllViews()
         liveBox = null
         deviceBox = null
+        devicesFilledBox = null
+        devicesShown = null
         guideSessionStatus = null
         guideLiveStatus = null
         renderGuide()
-        if (!guide.active || showAllRfLab) {
+        if (!guide.needsTick || showAllRfLab) {
             section("RF Lab", "Signal strength in dBm", "Watch your own links for up to 10 minutes. " +
                 "Sessions stay on this phone in their own files; the battery history and backups do not change.")
             if (rf.running) renderLive() else renderSetup()
             renderResult()
             renderSessions(oldScroll)
         }
-        if (guide.active) body.addView(guideLink(if (showAllRfLab) "Show only the guide" else "Show all of RF Lab") {
+        if (guide.needsTick) body.addView(guideLink(if (showAllRfLab) "Show only the guide" else "Show all of RF Lab") {
             showAllRfLab = !showAllRfLab
             render()
         })
@@ -655,6 +672,7 @@ class RfLabActivity : StyledActivity() {
         if (r is StartResult.Refused) toast(r.reason)
         else { resultId = null; result = null }
         wasRunning = rf.running
+        showEndedResult(wasRunning)
         observeGuideSession()
         render(scrollToTop = guide.active && r is StartResult.Started)
     }
@@ -755,7 +773,7 @@ class RfLabActivity : StyledActivity() {
             if (generation != startGeneration) return@queueStart null
             val r = rf.start(StartRequest(chosen, Provenance.LIVE, duration, emitters = table,
                 streams = { sch -> liveStreams(app, chosen, ring, table, sch) }))
-            if (r is StartResult.Started && table != null) RfRuntime.liveTable = r.id to table
+            if (r is StartResult.Started && table != null) RfRuntime.publishLiveTable(r.id, table)
             if (r is StartResult.Started && markNear) rf.marker("near")
             r
         }
@@ -775,7 +793,8 @@ class RfLabActivity : StyledActivity() {
             list += hub.scanStream
             list += hub.othersStream
         }
-        if (chosen == Scope.EVERYTHING_NEARBY && table != null) list += WifiScanStream(WifiScanAdapter(app), sch, table)
+        if (chosen == Scope.EVERYTHING_NEARBY && table != null)
+            list += WifiScanStream(WifiScanAdapter(app), sch, table, RfRuntime.wifiScanPacing)
         return list
     }
 
@@ -826,7 +845,9 @@ class RfLabActivity : StyledActivity() {
         val rf = rf
         val dir = rf.store.dir(id)
         queueStart { generation ->
-            val req = try { Replay.request(dir) } catch (_: Exception) {
+            val req = try { Replay.request(dir) } catch (_: OutOfMemoryError) {
+                return@queueStart StartResult.Refused(SessionArchive.TOO_LARGE_TO_OPEN)
+            } catch (_: Exception) {
                 return@queueStart StartResult.Refused("This session could not be read")
             }
             if (generation == startGeneration) rf.start(req) else null
@@ -858,7 +879,7 @@ class RfLabActivity : StyledActivity() {
             for (l in listOf("near", "moving", "far")) button("Mark: $l") { mark(l) }
             button("Mark with your own label") { customMarker() }
         }
-        fillLive()
+        fillLive(snapshot = snap)
     }
 
     private fun mark(label: String) {
@@ -873,16 +894,16 @@ class RfLabActivity : StyledActivity() {
             .setNegativeButton("Cancel", null).show()
     }
 
-    private fun fillLive(forceDevices: Boolean = false) {
+    private fun fillLive(forceDevices: Boolean = false, snapshot: Snapshot? = null) {
         val box = liveBox ?: return
-        val snap = rf.snapshot() ?: return
+        val snap = snapshot ?: rf.snapshot() ?: return
         box.removeAllViews()
         val elapsed = ((snap.nowNs - snap.startNs) / 1_000_000_000L).coerceAtLeast(0)
         box.addView(label("$elapsed s of ${snap.durationS} s · ${snap.markers.size} " +
             (if (snap.markers.size == 1) "marker" else "markers"), 13f))
         for (s in snap.streams) addStream(box, s, snap.nowNs)
         val devices = deviceBox ?: return
-        val live = RfRuntime.liveTable?.takeIf { it.first == rf.activeId }?.second ?: return
+        val live = RfRuntime.liveTable?.takeIf { snap.running && it.first == snap.id }?.second ?: return
         val shown = live.devices()
         val now = SystemClock.elapsedRealtime()
         // Rebuilding the buttons under a finger cancels the tap, so the list waits while one is pressed,
@@ -891,7 +912,7 @@ class RfLabActivity : StyledActivity() {
             (shown == devicesShown || now - devicesFilledAt < 1_000 || anyPressed(devices))) return
         devicesFilledBox = devices; devicesShown = shown; devicesFilledAt = now
         devices.removeAllViews()
-        fillDevices(devices, shown, live = true, sessionId = rf.activeId)
+        fillDevices(devices, shown, live = true, sessionId = snap.id)
     }
 
     private fun anyPressed(v: View): Boolean =
@@ -1036,13 +1057,20 @@ class RfLabActivity : StyledActivity() {
                 loadingResult = id
                 val dir = rf.store.dir(id)
                 Background.io.execute {
-                    val computed = try { ResultMath.compute(dir) } catch (_: Exception) { null }
-                    val devices = try { EmitterFile.read(dir) } catch (_: Exception) { emptyList() }
+                    var error = "That session could not be read"
+                    val loaded = try {
+                        val computed = ResultMath.compute(dir)
+                        val devices = try { EmitterFile.read(dir) } catch (_: Exception) { emptyList() }
+                        computed to devices
+                    } catch (_: OutOfMemoryError) {
+                        error = SessionArchive.TOO_LARGE_TO_OPEN
+                        null
+                    } catch (_: Exception) { null }
                     Background.onMain {
                         loadingResult = null
                         if (isDestroyed || resultId != id) return@onMain
-                        if (computed == null) { resultId = null; toast("That session could not be read") }
-                        else { result = computed; resultDevices = devices; showAllDevices = false }
+                        if (loaded == null) { resultId = null; toast(error) }
+                        else { result = loaded.first; resultDevices = loaded.second; showAllDevices = false }
                         render()
                     }
                 }
@@ -1104,7 +1132,7 @@ class RfLabActivity : StyledActivity() {
         val shown = lastSessions?.takeIf { it.second == showAll }?.let { showSessions(it.first, showAll) }
         Background.io.execute {
             if (isDestroyed || isFinishing || generation != sessionsGeneration) return@execute
-            val snapshot = try { SavedSessions.load(rf.store, showAll) } catch (e: Exception) {
+            val snapshot = try { SavedSessions.load(rf.store, showAll, rf.activeId) } catch (e: Exception) {
                 android.util.Log.w(TAG, "Saved session load failed", e); null
             }
             Background.onMain {
@@ -1126,18 +1154,27 @@ class RfLabActivity : StyledActivity() {
         }
     }
 
-    private fun showSessions(snapshot: SavedSessions.Snapshot, showAll: Boolean): LinearLayout =
-        section("Saved sessions", if (snapshot.count == 0) "None yet" else "${snapshot.count} on this phone",
+    private fun archiveActionsEnabled() = !starting && !rf.running && !stopRequested
+
+    private fun showSessions(snapshot: SavedSessions.Snapshot, showAll: Boolean): LinearLayout {
+        val activeId = rf.activeId
+        val rows = snapshot.rows.filter { it.id != activeId }
+        val count = snapshot.count - (snapshot.rows.size - rows.size)
+        return section("Saved sessions", if (count == 0) "None yet" else "$count on this phone",
             "Up to ${com.batterylab.rf.SessionStore.MAX_SESSIONS} sessions or 200 MB; the oldest go first.").apply {
-            for (row in snapshot.rows) {
+            for (row in rows) {
                 addView(makeButton("${row.startMs?.let { date(it) } ?: row.id} · ${row.provenance} · ${row.scope} · ${row.length}${row.imported} · ${kb(row.bytes)}") {
                     sessionMenu(row.id)
                 }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
             }
-            if (snapshot.count > 20 && !showAll) button("Show ${snapshot.count - 20} older sessions") { showAllSessions = true; render() }
-            button("Import a session (.zip)") { pickImport() }
-            if (snapshot.count > 0) button("Delete all sessions") { confirmDeleteAll() }
+            if (count > 20 && !showAll) button("Show ${count - 20} older sessions") { showAllSessions = true; render() }
+            addView(makeButton("Import a session (.zip)") { pickImport() }.apply {
+                isEnabled = archiveActionsEnabled()
+                alpha = if (isEnabled) 1f else 0.45f
+            }, LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(8) })
+            if (count > 0) button("Delete all sessions") { confirmDeleteAll() }
         }
+    }
 
     private fun deleteSession(id: String) {
         if (startPending()) return
@@ -1167,14 +1204,28 @@ class RfLabActivity : StyledActivity() {
     }
 
     private fun sessionMenu(id: String) {
-        AlertDialog.Builder(this).setItems(arrayOf("Show result", "Replay", "Export (.zip)", "Delete")) { _, which ->
+        if (id == rf.activeId) return
+        val dialog = AlertDialog.Builder(this).setItems(arrayOf("Show result", "Replay", "Export (.zip)", "Delete")) { _, which ->
             when (which) {
                 0 -> { resultId = id; result = null; render() }
                 1 -> startReplay(id)
                 2 -> chooseExport(id)
                 3 -> deleteSession(id)
             }
-        }.show()
+        }.create()
+        dialog.setOnShowListener {
+            val list = dialog.listView
+            val rows = list.adapter
+            // Keep the platform dialog's row layout and disable only Export.
+            list.adapter = object : ListAdapter by rows {
+                override fun areAllItemsEnabled() = false
+                override fun isEnabled(position: Int) = position != 2 || archiveActionsEnabled()
+                override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                    return rows.getView(position, convertView, parent).apply { isEnabled = position != 2 || archiveActionsEnabled() }
+                }
+            }
+        }
+        dialog.show()
     }
 
     private fun confirmDeleteAll() {
@@ -1207,18 +1258,22 @@ class RfLabActivity : StyledActivity() {
 
     /** R17: names leave the phone only when the box is ticked. Off by default. */
     private fun chooseExport(id: String) {
-        val mode = try { Props.parse(File(rf.store.dir(id), FileNames.PROPERTIES).readText())[Keys.IDENTIFIER_MODE] }
+        if (!archiveActionsEnabled()) return
+        val dir = rf.store.dir(id)
+        val mode = try { Props.parse(File(dir, FileNames.PROPERTIES).readText())[Keys.IDENTIFIER_MODE] }
             catch (_: Exception) { null }
-        if (mode != Keys.MODE_NAMED) { pickExport(id, false); return }
+        val mayHaveAliases = File(dir, FileNames.obs("ble_scan")).isFile || File(dir, FileNames.EMITTERS).isFile
+        if (mode != Keys.MODE_NAMED && !mayHaveAliases) { pickExport(id, false); return }
         val box = CheckBox(this).apply { text = "Include device names"; isChecked = false }
-        AlertDialog.Builder(this).setTitle("Export").setMessage("This session holds the names of nearby devices and " +
-            "networks, including other people's. The export leaves them out unless you tick the box.")
+        AlertDialog.Builder(this).setTitle("Export").setMessage("This session may contain names of nearby devices " +
+            "and networks or nicknames you gave devices. The export leaves them out unless you tick the box.")
             .setView(box)
             .setPositiveButton("Export") { _, _ -> pickExport(id, box.isChecked) }
             .setNegativeButton("Cancel", null).show()
     }
 
     private fun pickExport(id: String, includeNames: Boolean) {
+        if (!archiveActionsEnabled()) return
         pendingExportNames = includeNames
         pendingExportId = id
         startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
@@ -1226,6 +1281,7 @@ class RfLabActivity : StyledActivity() {
     }
 
     private fun pickImport() {
+        if (!archiveActionsEnabled()) return
         startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
             .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")),
             IMPORT_ZIP)
@@ -1236,38 +1292,59 @@ class RfLabActivity : StyledActivity() {
         super.onActivityResult(requestCode, resultCode, data)
         val uri = data?.data
         if (resultCode != RESULT_OK || uri == null) return
-        val resolver = contentResolver
+        val app = applicationContext
+        val resolver = app.contentResolver
         if (requestCode == EXPORT_ZIP) {
             val id = pendingExportId ?: return
             pendingExportId = null
             val names = pendingExportNames
             pendingExportNames = false
             val dir = rf.store.dir(id)
-            Background.io.execute {
+            Thread({
+                // Only a document this export already opened (and so emptied) is removed on failure.
+                var opened = false
                 val error = try {
-                    val out = openTruncating { resolver.openOutputStream(uri, it) } ?: error("the app that holds the file didn't open it")
-                    out.use { SessionArchive.export(dir, it, names) }
+                    withRfArchiveCopy(app.cacheDir, "rf-export-") { copy ->
+                        runLocalArchiveWork { copy.outputStream().use { SessionArchive.export(dir, it, names) } }
+                        val out = openTruncating { resolver.openOutputStream(uri, it) }
+                            ?: error("the app that holds the file didn't open it")
+                        opened = true
+                        out.use { stream -> copy.inputStream().use { it.copyTo(stream) } }
+                    }
                     null
-                } catch (e: Exception) { e.message ?: e.javaClass.simpleName }
-                Background.onMain { toast(if (error == null) "Session exported" else "Export failed: $error") }
-            }
-        } else if (requestCode == IMPORT_ZIP) {
-            val store = rf.store
-            Background.io.execute {
-                val r = try {
-                    resolver.openInputStream(uri)?.use { SessionArchive.import(it, store, System.currentTimeMillis(), activeId = { rf.activeId }) }
-                        ?: ImportResult.Rejected("The file could not be opened")
-                } catch (_: Exception) { ImportResult.Rejected("The file could not be opened") }
+                } catch (_: OutOfMemoryError) { SessionArchive.TOO_LARGE_TO_OPEN }
+                catch (e: Exception) { e.message ?: e.javaClass.simpleName }
+                if (error != null && opened) {
+                    try { DocumentsContract.deleteDocument(resolver, uri) } catch (_: Exception) { }
+                }
                 Background.onMain {
+                    if (!isDestroyed) toast(if (error == null) "Session exported" else "Export failed: $error")
+                }
+            }, "rf-export-copy").start()
+        } else if (requestCode == IMPORT_ZIP) {
+            val controller = rf
+            Thread({
+                val r = try {
+                    withRfArchiveCopy(app.cacheDir, "rf-import-") { copy ->
+                        val input = resolver.openInputStream(uri) ?: error("The file could not be opened")
+                        input.use { SessionArchive.copyZip(it, copy) }
+                        runLocalArchiveWork {
+                            SessionArchive.import(copy, controller.store, System.currentTimeMillis(), activeId = { controller.activeId })
+                        }
+                    }
+                } catch (_: OutOfMemoryError) { ImportResult.Rejected(SessionArchive.TOO_LARGE_TO_OPEN) }
+                catch (e: Exception) { ImportResult.Rejected(e.message ?: "The file could not be opened") }
+                Background.onMain {
+                    if (isDestroyed) return@onMain
                     // An import can remove the oldest sessions (retention).
                     lastSessions = null
                     when (r) {
                         is ImportResult.Imported -> { toast("Session imported"); resultId = r.id; result = null }
-                        is ImportResult.Rejected -> toast("Not imported: ${r.reason}")
+                        is ImportResult.Rejected -> toast(if (r.reason == SessionArchive.TOO_LARGE_TO_OPEN) r.reason else "Not imported: ${r.reason}")
                     }
-                    if (!isDestroyed) render()
+                    render()
                 }
-            }
+            }, "rf-import-copy").start()
         }
     }
 }

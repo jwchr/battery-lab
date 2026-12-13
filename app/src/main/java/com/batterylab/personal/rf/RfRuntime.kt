@@ -6,6 +6,7 @@ import android.os.SystemClock
 import com.batterylab.personal.Background
 import com.batterylab.personal.BatteryStore
 import com.batterylab.rf.Clock
+import com.batterylab.rf.EmitterTable
 import com.batterylab.rf.Keys
 import com.batterylab.rf.ProbeText
 import com.batterylab.rf.Scope
@@ -13,6 +14,7 @@ import com.batterylab.rf.SessionController
 import com.batterylab.rf.SessionHooks
 import com.batterylab.rf.SessionStore
 import com.batterylab.rf.ThreadScheduler
+import com.batterylab.rf.WifiScanPacing
 import java.io.File
 
 /** Timestamps for RF Lab rows: nanoseconds since boot, and wall-clock milliseconds. */
@@ -28,7 +30,9 @@ object AndroidClock : Clock {
 object RfRuntime {
     @Volatile private var instance: SessionController? = null
     /** The running "Everything nearby" session's device table, for the live device list. */
-    @Volatile var liveTable: Pair<String, com.batterylab.rf.EmitterTable>? = null
+    @Volatile var liveTable: Pair<String, EmitterTable>? = null
+        private set
+    val wifiScanPacing = WifiScanPacing()
     /**
      * Deletes still running in the background. A new session waits until they finish, so a delete
      * can never remove a session that started after its tap. Kept here so it survives rotation.
@@ -37,6 +41,11 @@ object RfRuntime {
 
     fun controller(context: Context): SessionController = instance ?: synchronized(this) {
         instance ?: build(context.applicationContext).also { instance = it }
+    }
+
+    @Synchronized
+    fun publishLiveTable(id: String, table: EmitterTable) {
+        if (instance?.activeId == id) liveTable = id to table
     }
 
     private fun build(app: Context): SessionController = SessionController(
@@ -61,8 +70,13 @@ object RfRuntime {
         override fun started(scope: Scope, plannedS: Int) = Background.io.execute {
             try { BatteryStore.get(app).logProbe("rf", ProbeText.start(scope, plannedS)) } catch (_: Exception) { }
         }
-        override fun ended(scope: Scope, actualS: Int) = Background.io.execute {
-            try { BatteryStore.get(app).logProbe("rf", ProbeText.end(scope, actualS)) } catch (_: Exception) { }
+        override fun ended(scope: Scope, actualS: Int) {
+            synchronized(RfRuntime) {
+                if (liveTable?.first != instance?.activeId) liveTable = null
+            }
+            Background.io.execute {
+                try { BatteryStore.get(app).logProbe("rf", ProbeText.end(scope, actualS)) } catch (_: Exception) { }
+            }
         }
     }
 }

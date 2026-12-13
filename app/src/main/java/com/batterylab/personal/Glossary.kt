@@ -11,7 +11,7 @@ object Glossary {
         }
 
         entry("Capacity when full", "A charge-counter estimate of full capacity in milliamp-hours (mAh), not certified battery health.",
-            "Uses the latest positive counter at 100% in 30 days, else the median of remaining mAh times 100 divided by percent at 20% or higher while not charging, falling back to the longer-run methods if unavailable.")
+            "Use the highest positive counter in the latest uninterrupted 100% stretch in the last 30 days. A reading below 100% or a gap over the step allowance breaks the stretch. If it has no usable counter, take the median of remaining mAh times 100 divided by percent for readings at 20% or higher while not charging. Fall back to the longer-run methods if needed.")
         entry("Remaining charge", "Android's estimate of charge left now, distinct from full capacity and factory rated mAh.",
             "The charge counter reports microamp-hours, divided by 1,000 to get remaining mAh.")
         entry("Percent of advertised capacity", "The full-capacity proxy compared with advertised typical mAh, not a state-of-health percentage.",
@@ -19,9 +19,9 @@ object Glossary {
         entry("Advertised and rated minimum", "Two factory capacity figures, when the app knows them for this model.",
             "Looked up in the app's model specifications as nominal reference values, not measurements of this battery.")
         entry("Recent readings and spread", "The last 30 days' usable partial-reading count, percent range, charging and low-percent exclusions, and variability.",
-            "Uses readings with a positive counter at 20% or higher unless charging is true, shows half the interquartile range with 4+ samples, and identifies the latest 100% reading when it supplies the headline.")
+            "Use readings with a positive counter at 20% or higher unless charging is true. Show half the interquartile range with at least 4 samples. When the latest 100% stretch supplies the estimate, count the other usable readings separately.")
         entry("Capacity trend", "Whether recent counter estimates shifted beyond their usual spread, not proof of battery wear.",
-            "Needs 10+ usable readings in each 15-day half and compares their medians, reporting lower or higher only when the difference exceeds both halves' interquartile ranges.")
+            "Take one median per calendar day. This needs at least 4 different days in each half of the 30-day window. Compare the medians of the daily values and report lower or higher only when the change exceeds both halves' interquartile ranges and 3% of the earlier median.")
         entry("Battery health label", "Android's current health category, such as Good or Overheating.",
             "Read directly from Android's battery status as a category, not a measured health percentage.")
         entry("Charge cycles", "The lifetime cycle count reported by Android, when available.",
@@ -30,7 +30,7 @@ object Glossary {
         entry("Voltage now", "The battery's current electrical voltage, in volts (V).",
             "Android's positive millivolt value divided by 1,000.")
         entry("Temperature now", "The current battery temperature, in degrees Celsius.",
-            "Android's positive temperature value, in tenths of a degree, divided by 10.")
+            "Divide Android's value in tenths of a degree by 10. Use temperatures from -40°C through 70°C.")
         entry("Full-charge readings", "A second capacity estimate from times the phone appeared fully charged.",
             "Shows the median and count of qualifying uninterrupted 100% plateau peaks between 2,000 and 7,000 mAh.")
         entry("Slope method", "Capacity inferred from a fitted line through falling charge-counter and percent values.",
@@ -42,13 +42,13 @@ object Glossary {
         entry("Current percent", "The latest saved battery level used for planning.",
             "A device is included only if its latest reading is less than 6 hours old. Each device uses its own history.")
         entry("Hours to reserve", "Estimated hours before reaching the 15% reserve, rather than empty.",
-            "Subtract 15 from the latest percent, stop at zero, and divide by the middle historical drain rate. Each discharge stretch must last at least 1 hour and lose at least 4 points; a charge, rise over 2 points, or gap over the stretch allowance ends it. That allowance is at least 8 hours, or 3 check intervals if longer.")
+            "Subtract 15 from the latest percent, stop at zero, and divide by the median historical drain rate, weighted by how long each stretch lasted. A stretch must last at least 1 hour and lose at least 4 points. A charge, rise over 2 points, or gap over the stretch allowance ends it. That allowance is at least 8 hours, or 3 check intervals if longer.")
         entry("Likely hours range", "Hours to reserve at faster and slower historical drain rates.",
-            "Use the rates at the 75% and 25% positions in the sorted stretch rates, with proportional values between positions. Divide the usable percent above 15% by each rate. This is a history-based range, not a guarantee.")
+            "Use the 75th and 25th percentile drain rates, weighted by stretch duration and interpolated between rates. Divide the usable percent above 15% by each rate. Actual runtime can vary.")
         entry("Target and full-charge hours", "Whether the typical estimate reaches the chosen 8, 12, 18, or 24 hours.",
-            "Compare hours to reserve with the selected target. Hours from full is 85 divided by the middle drain rate. If even that falls short, the card says a full charge will not reach the target.")
+            "Compare hours to reserve with the selected target. Hours from full is 85 divided by the duration-weighted median drain rate. If even that falls short, the card says a full charge will not reach the target.")
         entry("Charge minutes first", "An estimated top-up time to reach the target with a 15% reserve.",
-            "Needed points equal typical hourly drain times target hours, plus 15, minus current percent, with a minimum of zero. Cap the top-up at the room left to 100%, then divide by the middle observed charging speed. Only charges timed for at least 10 minutes count; the suggested time is shown as at least 1 minute.")
+            "Multiply typical hourly drain by target hours, add 15, and subtract the current percent. Round up to the next whole point for the charge-step estimate and cap the target at 100%. Use measured 10-point charge steps first, borrowing the lowest measured step time for lower levels if needed. If the steps are insufficient, divide the shortfall by the median speed of charges timed for at least 10 minutes. Shown times are at least 1 minute.")
         entry("One-charger order", "Which devices to charge first if more than one falls short.",
             "Include devices whose typical hours miss the target and sort them by hours to reserve, shortest first.")
 
@@ -80,7 +80,7 @@ object Glossary {
         entry("Worst idle stretch", "The quiet stretch with the highest hourly drain.",
             "Choose the qualifying stretch with the largest percent loss divided by hours. Its caption gives its start time and duration.")
         entry("Unusual idle stretches", "Quiet stretches that drained much faster than typical.",
-            "Needs at least 5 stretches. Flag a rate above the middle rate plus 3 times the middle absolute distance from that rate, and at least 0.5 points per hour above it. Notes mark at least half of available readings on cellular or Always-On Display, or an average temperature of at least 35°C.")
+            "Needs at least 5 stretches. Flag a rate above the middle rate plus 3 times the middle absolute distance from that rate, and at least 0.5 points per hour above it. Notes mark at least half the measured time on cellular or with Always-On Display, or a time-weighted average temperature of at least 35°C.")
 
         section = "How long to charge"
         val chargeEstimateRule = "Prefer the middle directly timed duration, averaging the two middle values for an even count. Otherwise keep the longest available directly timed upper part and add the middle 10-point step times below it, or sum steps alone. Missing steps below the lowest measured step borrow its time; other missing steps prevent an estimate. Crossing times assume even charging between readings."
@@ -134,7 +134,7 @@ object Glossary {
         entry("Android new cycles", "The change in Android's reported lifetime cycle count during the saved phone history.",
             "Keep positive cycle counts and subtract the first from the last. Need at least two counts; zero reports are treated as unavailable.")
         entry("Charge-counter cycles", "Full batteries' worth of charge discharged in the qualifying phone steps.",
-            "Sum positive counter drops in non-charging, non-rising steps within the step gap allowance. Convert to mAh and divide by the combined capacity estimate. Charging throughput is not added.")
+            "Sum positive counter drops in non-charging, non-rising steps within the step gap allowance. Convert to mAh and divide by the capacity estimate shown at the top of Stats.")
         entry("Percent-step cycles", "Full batteries' worth of displayed percent lost in the audit's qualifying steps.",
             "Sum percent drops in non-charging, non-rising steps within the step gap allowance, including flat steps as zero. Divide by 100. These stricter steps can differ from the By the numbers total.")
         entry("Widget pairs and average difference", "How closely the widget's battery percent matches direct reports for each device.",
@@ -161,8 +161,8 @@ object Glossary {
             "Subtract the before mean from the after mean. The range is a 95% Welch interval, a comparison that allows different variation and sample counts in the two groups. Positive means more drain afterward; require at least 3 stretches on each side.")
         entry("Preliminary and established", "How much before-and-after history supports the comparison.",
             "Preliminary requires at least 3 stretches on each side. Established requires at least 7 on each side. These labels describe sample counts, not proof that the change caused the difference.")
-        entry("Other changes flagged", "A warning that cellular or Always-On Display use also changed between the groups.",
-            "Compare each group's average share of readings on cellular and Always-On Display. Flag an absolute change of at least 25 percentage points. Cellular is reported first if both qualify.")
+        entry("Other changes flagged", "A warning that cellular use, Always-On Display, Doze, or temperature also changed between the groups.",
+            "Compare the groups' average stretch values. List each change of at least 25 percentage points in time on cellular, with Always-On Display, or in deep sleep (Doze). Also list a change of at least 4°C in average temperature.")
 
         section = "Heat and charge level"
         for ((tempName, tempRule) in listOf("Below 30°C" to "below 30°C", "30 through 38°C" to "30°C through 38°C", "Above 38°C" to "above 38°C")) {
@@ -254,14 +254,15 @@ object Glossary {
             "When both sides qualify, subtract the weekday rate from the weekend rate, divide by the weekday rate, and multiply by 100. At least +5% is called faster and at most -5% slower; anything between is called about the same. The difference shows what happened, not why.")
 
         section = "Temperature"
+        val tempWeight = "Weight by elapsed time, using half the time to each neighboring valid reading and capping gaps at the step allowance."
         entry("Average", "The average saved phone battery temperature, with Celsius and Fahrenheit shown.",
-            "Use all readings with a temperature from 0°C through 70°C. Average the values equally, rather than weighting by elapsed time. Fahrenheit equals Celsius times 9 divided by 5, plus 32.")
+            "Use readings from -40°C through 70°C. $tempWeight Fahrenheit equals Celsius times 9 divided by 5, plus 32.")
         entry("Hottest", "The highest valid saved temperature and when it was recorded.",
-            "Choose the largest temperature from readings within 0°C through 70°C. Use its first occurrence in the supplied history for the timestamp.")
+            "Choose the largest temperature from readings within -40°C through 70°C. Use the earliest time if it was recorded more than once.")
         entry("Coolest", "The lowest valid saved temperature.",
-            "Choose the smallest temperature from readings within 0°C through 70°C.")
+            "Choose the smallest temperature from readings within -40°C through 70°C.")
         entry("While charging", "The average valid temperature in readings marked charging.",
-            "Average the 0°C-through-70°C readings marked charging. The warmer-or-cooler caption compares that result with the average of readings explicitly marked not charging. Readings with unknown charging state contribute to the overall average but neither subgroup.")
+            "Use readings from -40°C through 70°C. $tempWeight Compare the weighted averages for readings explicitly marked charging and not charging. Readings with unknown charging state count toward the overall average only.")
 
         // These comparisons all use the same battery-side energy total as renderFun.
         val energyRule = "Total battery energy in watt-hours (Wh) equals full batteries used times estimated capacity in mAh times 3.87 volts, divided by 1,000."
@@ -343,7 +344,7 @@ object Glossary {
         entry("Fields recorded", "How many displayed capability rows are marked as having stored data, out of all displayed rows.",
             "First omit wearable radio diagnostics and mark unmeasured wearable battery fields unavailable, then count recorded rows and all displayed rows. The saved inventory uses the last 14 days, with up to 400 recent phone readings for most phone fields. Recorded means available, not proven accurate.")
         entry("Field status", "Whether a battery field was recorded, needs permission, is off, is unavailable, or has unknown age.",
-            "Use the saved inventory status for phone fields; most are recorded if any value exists, or unavailable after 3 detailed readings without one. Watch and Ring battery fields other than percent and charging are shown as unavailable, even in older inventories; radio diagnostics are omitted. Widget percent has unknown age because its measurement time is not exposed.")
+            "Use the saved inventory status for phone fields. Most are recorded if any value exists, or unavailable after 3 detailed readings without one. Watch and Ring show recorded evidence for battery percent fields only. Radio diagnostics are omitted. Widget percent has unknown age because its measurement time is not exposed.")
         entry("Observed step", "The smallest saved nonzero change in a reported battery field, in its stored units.",
             "Take absolute differences between consecutive available numeric phone values, remove zeros, and keep the smallest. Saved wearable percent steps can be shown, but steps for unmeasured wearable fields are removed. This describes observed resolution, not guaranteed sensor accuracy.")
         entry("Low-confidence current", "Very small currents, under 20 mA charging or draining, are marked as rough.",

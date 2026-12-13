@@ -36,8 +36,11 @@ object ChargeTimes {
     /** Lower edges of the 10% steps: 0, 10, … 90. */
     val STEPS = (0..90 step 10).toList()
 
-    fun analyze(readings: List<Reading>, gaps: GapLimits = GapLimits()): DeviceChargeTimes? {
-        val runs = ChargeCurves.chargeRuns(readings, gaps)
+    fun analyze(readings: List<Reading>, gaps: GapLimits = GapLimits()): DeviceChargeTimes? =
+        analyzeRuns(ChargeCurves.chargeRuns(readings, gaps))
+
+    internal fun analyzeRuns(charges: List<ChargeRun>): DeviceChargeTimes? {
+        val runs = charges.map { it.readings }
         if (runs.isEmpty()) return null
         val perStep = STEPS.associateWith { lo -> runs.mapNotNull { ChargeCurves.bandMinutes(it, lo, lo + 10) } }
         val steps = perStep.mapNotNull { (lo, v) -> BatteryMath.median(v)?.let { lo to it } }.toMap()
@@ -93,9 +96,9 @@ object ChargeTimes {
 // ================================================================================================
 
 /** How one observed charge moved through a standard band (for example 20→50%). */
-data class BandTiming(val fromPct: Int, val toPct: Int, val minutes: Double, val watts: Double?) {
-    val pctPerMinute: Double get() = (toPct - fromPct) / minutes
-}
+data class BandTiming(val fromPct: Int, val toPct: Int, val minutes: Double)
+
+internal data class ChargeRun(val readings: List<Reading>, val pluggedType: Int?)
 
 /** One charge that was actually seen charging, with its band timings and conditions. */
 data class ObservedCharge(
@@ -103,8 +106,6 @@ data class ObservedCharge(
     val bands: List<BandTiming>,
     /** Most common BatteryManager.EXTRA_PLUGGED value during the charge, if recorded. */
     val pluggedType: Int?,
-    val tempRiseC: Double?,
-    val peakTempC: Double?,
     /** When the charge first reached [toPct]; time parked there afterwards is not charging speed. */
     val peakMs: Long = endMs,
 )
@@ -114,15 +115,31 @@ object ChargeCurves {
 
     /** Charges built only from readings flagged charging; inferred jumps never count. */
     fun observedCharges(readings: List<Reading>, gaps: GapLimits = GapLimits()): List<ObservedCharge> =
-        chargeRuns(readings, gaps).map { build(it, gaps) }
+        observedChargesFromRuns(chargeRuns(readings, gaps))
+
+    internal fun observedChargesFromRuns(runs: List<ChargeRun>): List<ObservedCharge> =
+        runs.map { (readings, plugged) ->
+            val bands = BANDS.mapNotNull { (lo, hi) ->
+                bandMinutes(readings, lo, hi)?.let { BandTiming(lo, hi, it) }
+            }
+            val top = readings.maxOf { it.percent }
+            ObservedCharge(readings.first().timeMs, readings.last().timeMs, readings.first().percent, top, bands, plugged,
+                peakMs = readings.first { it.percent >= top }.timeMs)
+        }
 
     /** The readings of each watched charge, in time order: a run of charging readings without gaps. */
-    fun chargeRuns(readings: List<Reading>, gaps: GapLimits = GapLimits()): List<List<Reading>> {
+    internal fun chargeRuns(readings: List<Reading>, gaps: GapLimits = GapLimits()): List<ChargeRun> {
         val r = readings.sortedBy { it.timeMs }
-        val out = mutableListOf<List<Reading>>()
+        val out = mutableListOf<ChargeRun>()
         var run = mutableListOf<Reading>()
         fun close() {
-            if (run.size >= 2 && run.last().percent > run.first().percent) out += run
+            if (run.size >= 2 && run.last().percent > run.first().percent) {
+                val plugged = run.mapNotNull { it.detail?.plugged }.filter { it > 0 }
+                    .groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
+                // Check percent as if unplugged, since the generic filter keeps charging readings.
+                val clean = BatteryMath.withoutSpikes(run, { it.percent }, { null }, { it.timeMs }, gaps)
+                out += ChargeRun(clean, plugged)
+            }
             run = mutableListOf()
         }
         for (x in r) {
@@ -134,30 +151,6 @@ object ChargeCurves {
         }
         close()
         return out
-    }
-
-    private fun build(run: List<Reading>, gaps: GapLimits): ObservedCharge {
-        // Ignore a one-reading glitch (60 -> 100 -> 61) for the top and the band timings, with the
-        // same gap limits that split the runs. The spike filter normally keeps charging readings,
-        // so the run is checked as if none were charging.
-        val clean = BatteryMath.withoutSpikes(run, { it.percent }, { null }, { it.timeMs }, gaps)
-        fun firstAtOrAbove(p: Int) = clean.indexOfFirst { it.percent >= p }.takeIf { it >= 0 }
-        val bands = BANDS.mapNotNull { (lo, hi) ->
-            val minutes = bandMinutes(clean, lo, hi) ?: return@mapNotNull null
-            val a = clean[firstAtOrAbove(lo)!!]; val b = clean[firstAtOrAbove(hi)!!]
-            val ra = a.remainingUah; val rb = b.remainingUah
-            val readingHours = (b.timeMs - a.timeMs) / 3_600_000.0
-            val mv = clean.filter { it.timeMs in a.timeMs..b.timeMs }.mapNotNull { it.voltageMv }.takeIf { it.isNotEmpty() }?.average()
-            val watts = if (ra != null && rb != null && rb > ra && mv != null && readingHours > 0)
-                (rb - ra) / 1000.0 * mv / 1000.0 / readingHours / 1000.0 else null
-            BandTiming(lo, hi, minutes, watts)
-        }
-        val plugged = run.mapNotNull { it.detail?.plugged }.filter { it > 0 }.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
-        val temps = run.mapNotNull { it.tempTenthsC?.div(10.0) }
-        val top = clean.maxOf { it.percent }
-        return ObservedCharge(run.first().timeMs, run.last().timeMs, run.first().percent, top, bands, plugged,
-            if (temps.size >= 2) temps.max() - temps.first() else null, temps.maxOrNull(),
-            peakMs = clean.first { it.percent >= top }.timeMs)
     }
 
     /**
@@ -214,7 +207,6 @@ object ChargeCurves {
 
 data class IdleStretch(
     val startMs: Long, val endMs: Long, val fromPct: Int, val toPct: Int,
-    val screenOnFraction: Double?,
     val cellularShare: Double?, val aodShare: Double?, val dozeShare: Double?, val avgTempC: Double?
 ) {
     val hours: Double get() = (endMs - startMs) / 3_600_000.0
@@ -224,7 +216,6 @@ data class IdleStretch(
 data class IdleReport(
     val stretches: List<IdleStretch>,
     val medianRate: Double?,
-    val mad: Double?,
     val unusual: List<IdleStretch>
 )
 
@@ -285,7 +276,7 @@ object IdleAnalysis {
             }
             fun share(pred: (ReadingDetail) -> Boolean?): Double? =
                 mean { r -> r.detail?.let(pred)?.let { if (it) 1.0 else 0.0 } }
-            IdleStretch(a.timeMs, b.timeMs, a.percent, b.percent, onFraction,
+            IdleStretch(a.timeMs, b.timeMs, a.percent, b.percent,
                 share { d -> d.transport?.let { it.startsWith("cellular") } },
                 share { d -> d.displayState?.let { it == 3 || it == 4 } },
                 share { d -> d.deviceIdle },
@@ -295,12 +286,12 @@ object IdleAnalysis {
 
     /** Flags stretches draining faster than median + 3 MAD (and at least 0.5 %/h above it). */
     fun report(stretches: List<IdleStretch>): IdleReport {
-        if (stretches.size < 5) return IdleReport(stretches, BatteryMath.median(stretches.map { it.rate }), null, emptyList())
+        if (stretches.size < 5) return IdleReport(stretches, BatteryMath.median(stretches.map { it.rate }), emptyList())
         val rates = stretches.map { it.rate }
         val m = BatteryMath.median(rates)!!
         val mad = BatteryMath.median(rates.map { abs(it - m) })!!
         val unusual = stretches.filter { it.rate > m + 3 * mad && it.rate >= m + 0.5 }
-        return IdleReport(stretches, m, mad, unusual)
+        return IdleReport(stretches, m, unusual)
     }
 }
 
@@ -516,7 +507,6 @@ data class ExperimentResult(
     val endpointRate: Double?,
     /** Drain rate from a least-squares fit over genuine percentage changes, when there are enough. */
     val regressionRate: Double?,
-    val transitions: Int,
     /** Why the run can't be trusted, or null. */
     val quarantine: String?
 ) {
@@ -550,12 +540,12 @@ object ExperimentStats {
     fun result(e: Experiment, readings: List<Reading>): ExperimentResult {
         val end = e.endMs
         val endpoint = BatteryMath.experimentDrain(e.startMs, e.endMs, e.startPct, e.endPct)
-        if (end == null) return ExperimentResult(e, null, null, 0, "Still running")
+        if (end == null) return ExperimentResult(e, null, null, "Still running")
         // One Ring source per arm: widget and Bluetooth values alternate in the Ring's history and
         // can differ by a few points, which read as rises and extra changes.
         val inWindow = readings.filter { it.timeMs in e.startMs..end }
         // Charging seen by any source sets the run aside, even one this arm's series leaves out.
-        if (inWindow.any { it.charging == true }) return ExperimentResult(e, endpoint, null, 0, "Charged during the run")
+        if (inWindow.any { it.charging == true }) return ExperimentResult(e, endpoint, null, "Charged during the run")
         val inRun = inWindow.filter { usesSource(e.mode, it.source) }.sortedBy { it.timeMs }
         // The stored start and end don't keep their source and may be widget values. The Bluetooth
         // arm uses them only when a Bluetooth reading at that moment matches; otherwise it has no
@@ -564,7 +554,7 @@ object ExperimentStats {
         fun matched(ms: Long, pct: Int?) = pct != null && inRun.any { it.timeMs == ms && it.percent == pct }
         val endsKnown = !ble || (matched(e.startMs, e.startPct) && matched(end, e.endPct))
         val armEndpoint = if (endsKnown) endpoint else null
-        if (inRun.zipWithNext().any { (a, b) -> b.percent > a.percent + 2 }) return ExperimentResult(e, armEndpoint, null, 0, "Percentage rose mid-run")
+        if (inRun.zipWithNext().any { (a, b) -> b.percent > a.percent + 2 }) return ExperimentResult(e, armEndpoint, null, "Percentage rose mid-run")
         // Only real changes count: a cached value repeating every check is one observation, not many.
         val changes = inRun.filterIndexed { i, r -> i == 0 || r.percent != inRun[i - 1].percent }
         val first = if (ble) emptyList() else listOf(BatteryPoint(e.startMs, e.startPct, false))
@@ -574,11 +564,12 @@ object ExperimentStats {
             HonestyAuditor.ols(pts.map { (it.timeMs - e.startMs) / 3_600_000.0 }, pts.map { it.percent.toDouble() }) else null
         val fittedRate = fit?.first?.let { -it }?.takeIf { it >= 0 }
         val quarantine = when {
-            !ble || armEndpoint != null || fittedRate != null -> null
+            armEndpoint != null || fittedRate != null -> null
+            !ble -> "Too short to measure"
             fit == null -> "Too few direct Ring readings"
             else -> "Direct Ring readings didn't show a drain"
         }
-        return ExperimentResult(e, armEndpoint, fittedRate, changes.size, quarantine)
+        return ExperimentResult(e, armEndpoint, fittedRate, quarantine)
     }
 
     private val WIDGET_SOURCES = setOf(SamsungWidgetSource.SOURCE, "manual_widget")
@@ -682,8 +673,8 @@ object UpdateImpactAnalysis {
             else -> null
         }
         val delta = if (strength == null) null else {
-            val fake = before.map { ExperimentResult(Experiment(0, "", "before", it.startMs, it.fromPct, it.endMs, it.toPct), it.rate, null, 0, null) } +
-                after.map { ExperimentResult(Experiment(0, "", "after", it.startMs, it.fromPct, it.endMs, it.toPct), it.rate, null, 0, null) }
+            val fake = before.map { ExperimentResult(Experiment(0, "", "before", it.startMs, it.fromPct, it.endMs, it.toPct), it.rate, null, null) } +
+                after.map { ExperimentResult(Experiment(0, "", "after", it.startMs, it.fromPct, it.endMs, it.toPct), it.rate, null, null) }
             ExperimentStats.compare(fake, "before", "after").welch
         }
         fun mean(list: List<IdleStretch>, f: (IdleStretch) -> Double?) = list.mapNotNull(f).takeIf { it.isNotEmpty() }?.average()

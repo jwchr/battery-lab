@@ -35,6 +35,22 @@ class HighChargeTest {
         assertNull(BatteryStats.device(listOf(r(0, 50), r(30, 45)), hourOf).partialChargeShare)
     }
 
+    @Test fun aNearbyUnpluggedReadingCanSetTheChargePeak() {
+        val s = BatteryStats.device(listOf(r(0, 20), r(1, 20, true), r(10, 35, true), r(20, 50)), hourOf)
+        val charge = s.charges.single()
+        assertEquals(50, charge.toPct)
+        assertEquals(20 * m, charge.endMs)
+        assertEquals(true, charge.ended)
+    }
+
+    @Test fun anUnpluggedReadingAfterAGapDoesNotCloseACharge() {
+        val s = BatteryStats.device(listOf(r(0, 50), r(30, 60, true), r(400, 97)), hourOf)
+        val charge = s.charges.single()
+        assertEquals(false, charge.ended)
+        assertEquals(60, charge.toPct)
+        assertNull(s.partialChargeShare)
+    }
+
     @Test fun aChargeStillRunningIsNotPartial() {
         val s = BatteryStats.device(listOf(r(0, 50), r(30, 60, true), r(60, 90, true)), hourOf)
         assertEquals(1, s.charges.size)

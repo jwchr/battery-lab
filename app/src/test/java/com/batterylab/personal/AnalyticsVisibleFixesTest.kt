@@ -27,7 +27,7 @@ class AnalyticsVisibleFixesTest {
     }
 
     private fun stretch(day: Int, cell: Double, doze: Double, temp: Double, rate: Double) =
-        IdleStretch(t0 + day * 24 * h, t0 + day * 24 * h + 8 * h, 90, (90 - rate * 8).toInt(), 0.0, cell, 0.0, doze, temp)
+        IdleStretch(t0 + day * 24 * h, t0 + day * 24 * h + 8 * h, 90, (90 - rate * 8).toInt(), cell, 0.0, doze, temp)
     private val update = JournalEntry(1, t0 + 10 * 24 * h, t0 + 10 * 24 * h - h, "phone", "os_update", "Update", null)
 
     /** 1.P3c: only the first confounder was shown, and temperature and Doze were never checked. */
@@ -87,7 +87,7 @@ class AnalyticsVisibleFixesTest {
 
     /** 1.P2n-ii: per-app mAh, the audit and fun facts used another capacity than the headline. */
     @Test fun everyCapacityUseFollowsTheHeadline() {
-        val audit = CapacityEstimate(null, 0, null, null, 0, 4200.0, null, 3)
+        val audit = CapacityEstimate(null, 0, null, 0, 4200.0, null, 3)
         val proxy = CapacityProxy.summarize(emptyList(), t0)
         assertEquals(4200.0, StatsPrecomputer.Health(audit, proxy.copy(estimateMah = null)).headlineMah!!, 1e-9)
         assertEquals(3900.0, StatsPrecomputer.Health(audit, proxy.copy(estimateMah = 3900.0)).headlineMah!!, 1e-9)

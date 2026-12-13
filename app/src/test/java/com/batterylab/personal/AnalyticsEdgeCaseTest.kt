@@ -1,6 +1,7 @@
 package com.batterylab.personal
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -62,6 +63,16 @@ class AnalyticsEdgeCaseTest {
         assertEquals(startMs + 60 * minuteMs, charge.peakMs)
         // The glitch must not complete bands the charge never reached either.
         assertTrue(charge.bands.none { it.toPct > 70 })
+    }
+
+    @Test fun chargeTimesIgnoreAOneReadingHighGlitch() {
+        val readings = listOf(60, 100, 61, 70)
+            .mapIndexed { i, pct -> reading(i * 15L, pct, charging = true) }
+        val times = ChargeTimes.analyze(readings)!!
+
+        assertEquals(Triple(60, 70, 45.0), times.last)
+        assertEquals(setOf(60), times.steps.keys)
+        assertNull(times.fromUsualToFull)
     }
 
     @Test fun chargeGlitchUsesTheCallersGapLimits() {

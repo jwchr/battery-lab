@@ -3,7 +3,6 @@ package com.batterylab.personal
 import android.os.BatteryManager
 import kotlin.math.abs
 import kotlin.math.max
-import kotlin.math.sqrt
 
 /**
  * Phone battery capacity as the fuel gauge implies it, from two independent methods.
@@ -16,7 +15,6 @@ data class CapacityEstimate(
     val peakSamples: Int,
     /** Median of per-stretch OLS slopes of counter vs percent (15–98%), × 100. */
     val slopeCapacityMah: Double?,
-    val slopeRmseMah: Double?,
     val slopeSamples: Int,
     /** Median over all samples from both methods, with their interquartile range. */
     val combinedMah: Double?,
@@ -31,13 +29,11 @@ data class HonestyAudit(
     val medianCvTaperMinutes: Double?,
     val medianTopHoldBufferMah: Double?,
     val topHoldMinutes: Double?,
-    val topBufferRatio: Double?,
     // B: gauge linearity
     val upperBandMahPerPct: Double?,
     val midBandMahPerPct: Double?,
     val lowerBandMahPerPct: Double?,
     val gaugeSkewRatio: Double?,
-    val decileMahPerPct: Map<Int, Double>,
     // C: bottom cliff
     val bottom15DrainRatePpPerHr: Double?,
     val midBandDrainRatePpPerHr: Double?,
@@ -58,17 +54,14 @@ data class HonestyAudit(
     val phoneWidgetMaxAbsErrorPp: Int?,
     val phoneWidgetLagMinutesP50: Double?,
     val watchWidgetVsCompanionPairs: Int,
-    val watchWidgetMeanErrorPp: Double?,
     val ringWidgetVsBlePairs: Int,
-    val ringWidgetMeanErrorPp: Double?,
-    /** Average size of the widget's difference, ignoring sign (the signed means above are bias). */
+    /** Average size of the widget's difference, ignoring sign. */
     val phoneWidgetMeanAbsErrorPp: Double? = null,
     val watchWidgetMeanAbsErrorPp: Double? = null,
     val ringWidgetMeanAbsErrorPp: Double? = null
 )
 
 object HonestyAuditor {
-    const val MODEL_VERSION = "audit-1"
     private const val HOUR = 3_600_000.0
 
     // ---- current units ------------------------------------------------------------------
@@ -107,13 +100,12 @@ object HonestyAuditor {
         val r = readings.sortedBy { it.timeMs }
         val peaks = saturatedPeaks(r, gaps)
         val slopes = slopeCapacities(r, gaps)
-        val all = peaks + slopes.map { it.first }
+        val all = peaks + slopes
         val sorted = all.sorted()
         val iqr = if (sorted.size >= 4) quantile(sorted, 0.75) - quantile(sorted, 0.25) else null
         return CapacityEstimate(
             saturatedPeakMah = BatteryMath.median(peaks), peakSamples = peaks.size,
-            slopeCapacityMah = BatteryMath.median(slopes.map { it.first }),
-            slopeRmseMah = BatteryMath.median(slopes.map { it.second }), slopeSamples = slopes.size,
+            slopeCapacityMah = BatteryMath.median(slopes), slopeSamples = slopes.size,
             combinedMah = BatteryMath.median(all), iqrMah = iqr, sampleCount = all.size)
     }
 
@@ -142,16 +134,16 @@ object HonestyAuditor {
         return out
     }
 
-    /** (capacity mAh, RMSE mAh) per qualifying discharge stretch. */
-    fun slopeCapacities(r: List<Reading>, gaps: GapLimits): List<Pair<Double, Double>> {
-        val out = mutableListOf<Pair<Double, Double>>()
+    /** Capacity in mAh per qualifying discharge stretch. */
+    private fun slopeCapacities(r: List<Reading>, gaps: GapLimits): List<Double> {
+        val out = mutableListOf<Double>()
         for (stretch in dischargeRuns(r, gaps)) {
             // One point per percent level (the first moment it showed that level), 15..98%.
             val pts = stretch.filter { it.percent in 15..98 && it.remainingUah != null }.distinctBy { it.percent }
             if (pts.size < 6 || pts.maxOf { it.percent } - pts.minOf { it.percent } < 30) continue
             val fit = ols(pts.map { it.percent.toDouble() }, pts.map { it.remainingUah!! / 1000.0 }) ?: continue
             val cap = fit.first * 100.0
-            if (cap in 1000.0..10_000.0) out += cap to fit.third
+            if (cap in 1000.0..10_000.0) out += cap
         }
         return out
     }
@@ -185,7 +177,6 @@ object HonestyAuditor {
         }
         fun band(lo: Int, hi: Int) = ratio(perStep.filter { it.first >= lo && (it.first < hi || hi == 95 && it.first <= hi) })
         val upper = band(70, 95); val mid = band(40, 70); val lower = band(15, 40)
-        val deciles = (1..9).mapNotNull { d -> ratio(perStep.filter { (it.first / 10).toInt() == d })?.let { d * 10 to it } }.toMap()
 
         // A: what happens around 100%.
         val taper = cvTaper(r, gaps)
@@ -248,10 +239,8 @@ object HonestyAuditor {
             medianCvTaperMinutes = BatteryMath.median(taper.map { it.first }),
             medianTopHoldBufferMah = holdMah,
             topHoldMinutes = BatteryMath.median(hold.map { it.first }),
-            topBufferRatio = if (holdMah != null && mid != null && mid > 0) holdMah / mid else null,
             upperBandMahPerPct = upper, midBandMahPerPct = mid, lowerBandMahPerPct = lower,
             gaugeSkewRatio = if (upper != null && lower != null && lower > 0) upper / lower else null,
-            decileMahPerPct = deciles,
             bottom15DrainRatePpPerHr = bottom, midBandDrainRatePpPerHr = middle,
             bottom15CliffRatio = if (bottom != null && middle != null && middle > 0) bottom / middle else null,
             currentUnitsPerMa = unitsPerMa,
@@ -265,9 +254,7 @@ object HonestyAuditor {
             phoneWidgetMaxAbsErrorPp = phonePairs.maxOfOrNull { abs(it) },
             phoneWidgetLagMinutesP50 = BatteryMath.median(widgetLags(r, phoneWidget)),
             watchWidgetVsCompanionPairs = watchPairs.size,
-            watchWidgetMeanErrorPp = watchPairs.takeIf { it.isNotEmpty() }?.map { it.toDouble() }?.average(),
             ringWidgetVsBlePairs = ringPairs.size,
-            ringWidgetMeanErrorPp = ringPairs.takeIf { it.isNotEmpty() }?.map { it.toDouble() }?.average(),
             phoneWidgetMeanAbsErrorPp = phonePairs.takeIf { it.isNotEmpty() }?.map { abs(it).toDouble() }?.average(),
             watchWidgetMeanAbsErrorPp = watchPairs.takeIf { it.isNotEmpty() }?.map { abs(it).toDouble() }?.average(),
             ringWidgetMeanAbsErrorPp = ringPairs.takeIf { it.isNotEmpty() }?.map { abs(it).toDouble() }?.average()
@@ -403,16 +390,15 @@ object HonestyAuditor {
         return out
     }
 
-    /** Ordinary least squares y = a·x + b. Returns (slope, intercept, RMSE). */
-    fun ols(x: List<Double>, y: List<Double>): Triple<Double, Double, Double>? {
+    /** Ordinary least squares y = a·x + b. Returns (slope, intercept). */
+    fun ols(x: List<Double>, y: List<Double>): Pair<Double, Double>? {
         if (x.size < 2 || x.size != y.size) return null
         val mx = x.average(); val my = y.average()
         val sxx = x.sumOf { (it - mx) * (it - mx) }
         if (sxx == 0.0) return null
         val slope = x.indices.sumOf { (x[it] - mx) * (y[it] - my) } / sxx
         val intercept = my - slope * mx
-        val rmse = sqrt(x.indices.sumOf { val e = y[it] - (slope * x[it] + intercept); e * e } / x.size)
-        return Triple(slope, intercept, rmse)
+        return slope to intercept
     }
 
     fun quantile(sorted: List<Double>, q: Double): Double {

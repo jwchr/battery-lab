@@ -19,10 +19,7 @@ data class BatteryPoint(
 
 data class RuntimeEstimate(
     val percentPerHour: Double,
-    val hoursRemaining: Double,
-    val hoursFromFull: Double,
-    val observationHours: Double,
-    val observedDrop: Int
+    val hoursRemaining: Double
 )
 
 /** One uninterrupted discharge between charges. */
@@ -34,7 +31,7 @@ data class DischargeStretch(val startMs: Long, val endMs: Long, val fromPct: Int
     val fullChargeHours: Double get() = 100.0 / percentPerHour
 }
 
-data class WeeklyRuntime(val weekStartMs: Long, val stretches: Int, val observedHours: Double, val fullChargeHours: Double)
+data class WeeklyRuntime(val weekStartMs: Long, val stretches: Int, val fullChargeHours: Double)
 
 /**
  * How far apart two readings may be and still count as one measured stretch. Scales with the
@@ -76,7 +73,7 @@ object BatteryMath {
         if (hours < 1.0 || drop < 4) return null
         val rate = drop / hours
         if (rate <= 0 || rate > 100) return null
-        return RuntimeEstimate(rate, max(0.0, last.percent / rate), 100.0 / rate, hours, drop)
+        return RuntimeEstimate(rate, max(0.0, last.percent / rate))
     }
 
     /**
@@ -188,7 +185,7 @@ object BatteryMath {
                 from = to
             }
         }
-        return weeks.map { (week, a) -> WeeklyRuntime(week, a.count, a.hours, 100.0 * a.hours / a.drop) }
+        return weeks.map { (week, a) -> WeeklyRuntime(week, a.count, 100.0 * a.hours / a.drop) }
     }
 
     /**

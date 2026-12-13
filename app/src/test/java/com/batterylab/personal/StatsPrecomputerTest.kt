@@ -80,6 +80,15 @@ class StatsPrecomputerTest {
             18.0, true, { "Label $it" })
     }
 
+    @Test fun missingScreenCoverageDoesNotImplyTheScreenWasOff() {
+        val raw = raw()
+        val phone = (0..4).map { Reading("phone", start + it * hour, 80 - it, false, "android") }
+        val unknownUsage = ok(UsageWindow(emptyList(), emptyMap(), null))
+        val result = StatsPrecomputer.compute(raw.copy(data = listOf(phone, emptyList(), emptyList()), usage = unknownUsage), now)
+
+        assertTrue(result.nights.value().report.stretches.isEmpty())
+    }
+
     @Test fun everySectionMatchesTheDirectAnalysis() {
         val raw = raw()
         val r = StatsPrecomputer.compute(raw, now)
@@ -93,10 +102,9 @@ class StatsPrecomputerTest {
         assertEquals(now, r.now)
         assertEquals(data.sumOf { it.size }, r.readingCount)
         assertEquals(capacity, r.health.value().capacity)
-        assertEquals(CapacityProxy.summarize(phone, now), r.health.value().phoneCapacity)
+        assertEquals(CapacityProxy.summarize(phone, now, gaps = gaps), r.health.value().phoneCapacity)
         assertEquals(data.map { BatteryStats.device(it, ::hourOf, gaps) }, r.stats.value())
         val watch = (data[1] + raw.watchCompanion.value()).sortedBy { it.timeMs }
-        assertEquals(watch.map { it.timeMs }, r.audit.value().watchTimes)
         assertEquals(HonestyAuditor.audit(phone, raw.phoneWidget.value(), watch, data[2], r.health.value().headlineMah, gaps), r.audit.value().report)
         assertTrue(r.audit.value().report.watchWidgetVsCompanionPairs > 0)
         val times = data.map { ChargeTimes.analyze(it, gaps) }

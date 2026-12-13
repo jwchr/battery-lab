@@ -84,7 +84,7 @@ class ArgonReviewFixesTest {
     // F5: with unequal run counts the headline and its range both come from Welch.
     @Test fun unequalRunCountsUseWelchForTheHeadlineAndTheRange() {
         fun run(id: Long, mode: String, rate: Double) =
-            ExperimentResult(Experiment(id, "ring", mode, t + id * 24 * h, 90, t + id * 24 * h + 10 * h, 80), rate, null, 5, null)
+            ExperimentResult(Experiment(id, "ring", mode, t + id * 24 * h, 90, t + id * 24 * h + 10 * h, 80), rate, null, null)
         val results = listOf(run(1, "baseline", 1.0), run(2, "monitoring", 1.5), run(3, "baseline", 1.0),
             run(4, "monitoring", 1.6), run(5, "baseline", 3.0))
         val c = ExperimentStats.compare(results, "baseline", "monitoring")
@@ -211,6 +211,5 @@ class ArgonReviewFixesTest {
         val other = d.apps.single { it.app == DrainAnalysis.UNATTRIBUTED }
         assertEquals(7.0, other.percent, 1e-9)
         assertEquals(1.0, other.foregroundHours, 1e-9)
-        assertEquals(8.0, other.activePctPerHour!!, 1e-9)
     }
 }

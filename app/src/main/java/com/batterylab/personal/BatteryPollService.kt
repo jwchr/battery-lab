@@ -300,6 +300,33 @@ class BatteryPollService : JobService() {
         runs.stop()
         reader?.cancel()
         reader = null
+        // Android cut this check short: note why, so a gap in the readings has a reason.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val reason = jobStopReason(params.stopReason)
+            val store = BatteryStore.get(this)
+            Background.io.execute { bestEffort { store.logProbe("job", "Background check stopped early: $reason") } }
+        }
         return false
     }
+}
+
+/** Plain words for [JobParameters.getStopReason] (Android 12 and later). */
+internal fun jobStopReason(code: Int): String = when (code) {
+    JobParameters.STOP_REASON_CANCELLED_BY_APP -> "cancelled by the app"
+    JobParameters.STOP_REASON_PREEMPT -> "replaced by another job"
+    JobParameters.STOP_REASON_TIMEOUT -> "ran out of time"
+    JobParameters.STOP_REASON_DEVICE_STATE -> "phone state changed"
+    JobParameters.STOP_REASON_CONSTRAINT_BATTERY_NOT_LOW -> "battery low"
+    JobParameters.STOP_REASON_CONSTRAINT_CHARGING -> "charger unplugged"
+    JobParameters.STOP_REASON_CONSTRAINT_CONNECTIVITY -> "network lost"
+    JobParameters.STOP_REASON_CONSTRAINT_DEVICE_IDLE -> "phone no longer idle"
+    JobParameters.STOP_REASON_CONSTRAINT_STORAGE_NOT_LOW -> "storage low"
+    JobParameters.STOP_REASON_QUOTA -> "background time used up"
+    JobParameters.STOP_REASON_BACKGROUND_RESTRICTION -> "background use restricted"
+    JobParameters.STOP_REASON_APP_STANDBY -> "app standby"
+    JobParameters.STOP_REASON_USER -> "stopped by the user"
+    JobParameters.STOP_REASON_SYSTEM_PROCESSING -> "system busy"
+    JobParameters.STOP_REASON_ESTIMATED_APP_LAUNCH_TIME_CHANGED -> "app launch estimate changed"
+    JobParameters.STOP_REASON_TIMEOUT_ABANDONED -> "ran out of time (abandoned)"
+    else -> "reason $code"
 }

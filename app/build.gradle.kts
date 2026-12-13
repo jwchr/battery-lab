@@ -34,7 +34,7 @@ android {
 
 dependencies {
     implementation(project(":rf"))
-    implementation("com.google.android.gms:play-services-wearable:19.0.0")
+    implementation("com.google.android.gms:play-services-wearable:20.0.1")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("junit:junit:4.13.2")
 }

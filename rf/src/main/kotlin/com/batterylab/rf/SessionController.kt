@@ -353,7 +353,7 @@ class SessionController(
             if (ok && dbm != null) { l.lastDbm = dbm; l.lastDbmNs = t }
         }
 
-        override fun observe(obs: Obs) = synchronized(lock) {
+        override fun observe(obs: Obs): Unit = synchronized(lock) {
             if (!accepting()) return
             // A new device's line goes to disk before the row that points at it.
             val t = a.emitters
@@ -373,7 +373,7 @@ class SessionController(
                 recordPoint(obs.tBootNs, obs.rssiDbm, obs.status == Status.OK)
         }
 
-        override fun binary(tBootNs: Long, tWallMs: Long, bytes: ByteArray) = synchronized(lock) {
+        override fun binary(tBootNs: Long, tWallMs: Long, bytes: ByteArray): Unit = synchronized(lock) {
             if (!accepting()) return
             val before = a.writer.totalBytes
             if (!a.writer.writeBinary(stream.id, tBootNs, tWallMs, bytes)) { requestStop(a, StopReason.SIZE_LIMIT); return }
@@ -381,7 +381,7 @@ class SessionController(
             live.bytes += a.writer.totalBytes - before
         }
 
-        override fun status(status: String, detail: String) = synchronized(lock) {
+        override fun status(status: String, detail: String): Unit = synchronized(lock) {
             if (!accepting()) return
             if (status == live.status && detail == live.detail && status != Status.STARTING) return
             live.status = status
@@ -391,20 +391,20 @@ class SessionController(
             }
         }
 
-        override fun dropped(count: Int) = synchronized(lock) {
+        override fun dropped(count: Int): Unit = synchronized(lock) {
             if (!accepting()) return
             live.dropped += count
             a.writer.dropped(stream.id, count)
         }
 
-        override fun note(value: String, text: String) = synchronized(lock) {
+        override fun note(value: String, text: String): Unit = synchronized(lock) {
             if (!accepting()) return
             if (!a.writer.event(a.scheduler.bootNs(), a.scheduler.wallMs(), EventType.NOTE, stream.id, value, text)) {
                 requestStop(a, StopReason.SIZE_LIMIT)
             }
         }
 
-        override fun othersSeen(count: Int) = synchronized(lock) {
+        override fun othersSeen(count: Int): Unit = synchronized(lock) {
             if (!accepting()) return
             a.writer.othersSeen(stream.id, count)
         }

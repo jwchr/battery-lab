@@ -39,7 +39,8 @@ fun armDetailText(arm: ArmDetail): String = buildString {
     if (arm.runs == 0 || arm.medianRate == null) {
         append("${modeName(arm.mode)}: 0 runs, from ${arm.source}.")
     } else {
-        append("${modeName(arm.mode)}: ${arm.runs} runs, median ${f(arm.medianRate)} pp/hour " +
+        val runs = if (arm.runs == 1) "1 run" else "${arm.runs} runs"
+        append("${modeName(arm.mode)}: $runs, median ${f(arm.medianRate)} pp/hour " +
             "(${arm.minRate?.let(::f)} to ${arm.maxRate?.let(::f)}), ")
         arm.meanHours?.let { append("about ${f(it)} h each, ") }
         append("from ${arm.source}.")

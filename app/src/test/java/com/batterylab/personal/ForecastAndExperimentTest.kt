@@ -106,7 +106,6 @@ class ForecastAndExperimentTest {
         val res = ExperimentStats.result(e, readings)
         assertNull(res.quarantine)
         assertEquals(1.0, res.rate!!, 0.1)
-        assertTrue(res.transitions <= 12)
     }
 
     @Test fun experimentIsQuarantinedWhenCharged() {
@@ -119,7 +118,7 @@ class ForecastAndExperimentTest {
 
     @Test fun pairedAndWelchComparisons() {
         fun run(id: Long, mode: String, rate: Double) =
-            ExperimentResult(Experiment(id, "ring", mode, t0 + id * 24 * h, 90, t0 + id * 24 * h + 10 * h, 80), rate, null, 5, null)
+            ExperimentResult(Experiment(id, "ring", mode, t0 + id * 24 * h, 90, t0 + id * 24 * h + 10 * h, 80), rate, null, null)
         val results = listOf(run(1, "baseline", 1.0), run(2, "monitoring", 1.5), run(3, "baseline", 1.2),
             run(4, "monitoring", 1.6), run(5, "baseline", 0.8), run(6, "monitoring", 1.4))
         val c = ExperimentStats.compare(results, "baseline", "monitoring")
@@ -161,7 +160,7 @@ class ForecastAndExperimentTest {
 
     @Test fun updateImpactNeedsSessionsOnBothSides() {
         fun s(day: Int, rate: Double) = IdleStretch(t0 + day * 24 * h, t0 + day * 24 * h + 8 * h, 90, (90 - rate * 8).toInt(),
-            0.0, 0.0, 0.0, null, null)
+            0.0, 0.0, null, null)
         val entry = JournalEntry(1, t0 + 10 * 24 * h, t0 + 10 * 24 * h - h, "phone", "os_update", "Update", null)
         val few = UpdateImpactAnalysis.assess(entry, listOf(s(1, 1.0), s(2, 1.0), s(11, 2.0)))
         assertNull(few.strength)

@@ -37,7 +37,7 @@ class CapacityProxyTest {
             reading(1, 4500, 10),
         ), now)
         assertEquals(
-            "From the latest 100% reading; 4 other readings between 20% and 90%, not charging " +
+            "From the highest counter in the latest 100% stretch; 4 other readings between 20% and 90%, not charging " +
                 "(1 skipped while charging, 1 below 20%). Spread ±200 mAh.",
             CapacityProxy.readingsCaption(estimate, ::formatMah),
         )
@@ -48,7 +48,7 @@ class CapacityProxyTest {
             reading(0, 4500, 100, true), reading(1, 4500, 10),
         ), now)
         assertEquals(
-            "From the latest 100% reading (1 skipped while charging, 1 below 20%).",
+            "From the highest counter in the latest 100% stretch (1 skipped while charging, 1 below 20%).",
             CapacityProxy.readingsCaption(estimate, ::formatMah),
         )
     }
@@ -65,7 +65,7 @@ class CapacityProxyTest {
         assertEquals(0, estimate.otherSamples)
         assertNull(estimate.otherLowPct)
         assertNull(estimate.otherHighPct)
-        assertEquals("From the latest 100% reading (0 skipped while charging, 0 below 20%).",
+        assertEquals("From the highest counter in the latest 100% stretch (0 skipped while charging, 0 below 20%).",
             CapacityProxy.readingsCaption(estimate, ::formatMah))
     }
 
@@ -76,7 +76,7 @@ class CapacityProxyTest {
         assertEquals(4500.0, estimate.estimateMah!!, 1e-9)
         assertEquals(3, estimate.samples)
         assertEquals(2, estimate.otherSamples)
-        assertEquals("From the latest 100% reading; 2 other readings between 20% and 70%, not charging " +
+        assertEquals("From the highest counter in the latest 100% stretch; 2 other readings between 20% and 70%, not charging " +
             "(0 skipped while charging, 0 below 20%).",
             CapacityProxy.readingsCaption(estimate, ::formatMah))
     }
@@ -85,7 +85,7 @@ class CapacityProxyTest {
         val estimate = CapacityProxy.summarize(listOf(
             reading(0, 4500, 100), reading(1, 4200, 80),
         ), now)
-        assertEquals("From the latest 100% reading; 1 other reading between 80% and 80%, not charging " +
+        assertEquals("From the highest counter in the latest 100% stretch; 1 other reading between 80% and 80%, not charging " +
             "(0 skipped while charging, 0 below 20%).",
             CapacityProxy.readingsCaption(estimate, ::formatMah))
     }
@@ -124,6 +124,25 @@ class CapacityProxyTest {
         assertTrue(result.fromFullReading)
         assertEquals(2, result.samples)
         assertEquals(1, result.skippedCharging)
+    }
+
+    @Test fun fullCapacityUsesThePeakAfterTheLastReadingBelowFull() {
+        fun at(min: Long, mah: Int, pct: Int = 100) = reading(0, mah, pct).copy(timeMs = now + min * 60_000)
+        val result = CapacityProxy.summarize(listOf(
+            at(-15, 4810), at(-60, 5100), at(-30, 4900), at(-45, 5000, 99), at(0, 4790, 99),
+        ), now)
+
+        assertEquals(4900.0, result.estimateMah!!, 1e-9)
+        assertTrue(result.fromFullReading)
+    }
+
+    @Test fun fullCapacityUsesThePeakAfterTheLastGap() {
+        fun at(min: Long, mah: Int) = reading(0, mah, 100).copy(timeMs = now + min * 60_000)
+        val readings = listOf(at(-120, 5100), at(-30, 4900), at(-15, 4810))
+
+        assertEquals(4900.0, CapacityProxy.summarize(readings, now).estimateMah!!, 1e-9)
+        val longerGap = GapLimits(stepMs = 90 * 60_000L)
+        assertEquals(5100.0, CapacityProxy.summarize(readings, now, gaps = longerGap).estimateMah!!, 1e-9)
     }
 
     @Test fun partialReadingsUseMedianAndReportExclusionsAndBand() {

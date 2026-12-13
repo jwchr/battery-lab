@@ -87,7 +87,7 @@ class ReadingWriteSafetyTest {
         val receiver = source("WatchReceiver")
         assertFalse(Regex("store\\.has\\s*\\(").containsMatchIn(receiver))
         assertFalse(Regex("store\\.append\\s*\\(").containsMatchIn(receiver))
-        assertTrue(receiver.contains("store.appendIfNew(Reading("))
+        assertTrue(receiver.contains("store.appendIfNew(reading)"))
     }
 
     /** 2.P2b-1: the device test (BatteryStorePersistenceTest) runs only on a phone, so CI checks the guard here. */

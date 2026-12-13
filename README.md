@@ -116,8 +116,9 @@ Battery Lab reads no GPS position.
 - Java/Kotlin Android API + Android SQLite, no third-party charting stack.
 - Play Services Wearable Data Layer is used only for watch-to-phone sync.
 - No health sensor data is accessed.
-- Ring device address is saved locally and in the exported device ID to preserve a distinct
-  history if the user switches Rings. Review this field before sharing exported CSVs.
+- The Ring's Bluetooth address is saved only on the phone, to reconnect to the Ring you chose.
+  Battery history exports name the Ring with one fixed ID (`ring:samsung_widget`), not its address; older
+  exports that carried an address are folded into that ID on restore.
 - Scanning happens only inside an RF Lab session you start, never in the background. The battery features still use only bonded devices you select.
 - On Ring BLE failure, sampling logs the error and does not attempt rapid reconnect loops.
 

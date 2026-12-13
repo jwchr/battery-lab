@@ -9,3 +9,15 @@ captures/
 review/
 __pycache__/
 *.pyc
+# Local-only notes and data: never commit (the repo is public)
+STATE.md
+DECISIONS.md
+DECISIONS-archive.md
+*.db
+*.db-wal
+*.db-shm
+*.csv
+*.csv.gz
+*.apk
+*.jks
+*.keystore

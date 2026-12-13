@@ -1282,7 +1282,7 @@ class MainActivity : StyledActivity() {
 /**
  * The 48-hour graph. Shows one metric at a time (percent, voltage, current, power or
  * temperature) and can be scrubbed: drag a finger across it and [onScrub] gets a readout of the
- * nearest reading on each line.
+ * nearest reading on each line. Home creates a new graph for each history snapshot and time window.
  */
 class BatteryGraph(context: android.content.Context, private val series: List<List<Reading>>,
                    private val colors: List<Int>, private val names: List<String> = emptyList(),
@@ -1293,15 +1293,36 @@ class BatteryGraph(context: android.content.Context, private val series: List<Li
     }
 
     var metric = Metric.PERCENT
-        set(value) { field = value; invalidate() }
+        set(value) {
+            if (field == value) return
+            field = value
+            if (plot != null) plot = buildPlot()
+            invalidate()
+        }
     var onScrub: ((String?) -> Unit)? = null
     private var cursorMs: Long? = null
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val scrubTimeFormat = java.text.SimpleDateFormat("EEE h:mm a", Locale.getDefault())
     private val end = System.currentTimeMillis()
     private val start = end - 48L * 3_600_000L
     private val d = resources.displayMetrics.density
     private val left get() = 34f * d
     private val right get() = width - 6f * d
+    private val top get() = 8f * d
+    private val bottom get() = height.toFloat() - 22f * d
+
+    private data class Line(val path: Path, val lastX: Float, val lastY: Float)
+    private data class Tick(val y: Float, val label: String)
+    private data class Plot(val lo: Double, val hi: Double, val lines: List<Line?>, val ticks: List<Tick>)
+    private var plot: Plot? = null
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        plot = if (w > 0 && h > 0) buildPlot() else null
+    }
+
+    private fun x(t: Long) = left + (right - left) * (t - start).toFloat() / (end - start)
+    private fun y(v: Double, lo: Double, hi: Double) = (bottom - (bottom - top) * ((v - lo) / (hi - lo))).toFloat()
 
     fun value(r: Reading, m: Metric = metric): Double? = when (m) {
         Metric.PERCENT -> r.percent.toDouble()
@@ -1345,13 +1366,10 @@ class BatteryGraph(context: android.content.Context, private val series: List<Li
         invalidate()
     }
 
-    private fun nearest(data: List<Reading>, t: Long) =
-        data.minByOrNull { kotlin.math.abs(it.timeMs - t) }?.takeIf { kotlin.math.abs(it.timeMs - t) <= 45 * 60_000L }
-
     private fun readout(t: Long): String {
-        val time = java.text.SimpleDateFormat("EEE h:mm a", Locale.getDefault()).format(java.util.Date(t))
+        val time = scrubTimeFormat.format(java.util.Date(t))
         val lines = series.mapIndexedNotNull { i, data ->
-            val r = nearest(data, t) ?: return@mapIndexedNotNull null
+            val r = nearestHistoryReading(data, t) ?: return@mapIndexedNotNull null
             val parts = mutableListOf("${r.percent}%")
             r.voltageMv?.let { parts += "$it mV" }
             value(r, Metric.CURRENT)?.let { parts += CurrentConfidence.format(it) }
@@ -1364,29 +1382,45 @@ class BatteryGraph(context: android.content.Context, private val series: List<Li
         return if (lines.isEmpty()) "$time \u00b7 no reading nearby" else "$time\n${lines.joinToString("\n")}"
     }
 
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        val h = height.toFloat()
-        val top = 8f * d
-        val bottom = h - 22f * d
-        val visible = series.map { s -> s.filter { it.timeMs in start..end }.mapNotNull { r -> value(r)?.let { r.timeMs to it } } }
+    private fun buildPlot(): Plot {
+        val visible = series.map { data ->
+            data.mapNotNull { r ->
+                if (r.timeMs in start..end) value(r)?.let { r.timeMs to it } else null
+            }
+        }
         val all = visible.flatten().map { it.second }
         val (lo, hi) = if (metric == Metric.PERCENT || all.isEmpty()) 0.0 to 100.0 else {
             val mn = all.minOrNull()!!; val mx = all.maxOrNull()!!
             val pad = ((mx - mn) * 0.08).coerceAtLeast(if (metric == Metric.VOLTAGE) 20.0 else 0.5)
             (mn - pad) to (mx + pad)
         }
-        fun x(t: Long) = left + (right - left) * (t - start).toFloat() / (end - start)
-        fun y(v: Double) = (bottom - (bottom - top) * ((v - lo) / (hi - lo))).toFloat()
         fun tick(v: Double) = when (metric) {
             Metric.PERCENT -> "${v.roundToInt()}%"
             Metric.POWER -> String.format(Locale.US, "%.1f", v)
             Metric.TEMP -> String.format(Locale.US, "%.0f\u00b0", v)
             else -> "${v.roundToInt()}"
         }
+        val ticks = listOf(lo, (lo + hi) / 2, hi).map { Tick(y(it, lo, hi), tick(it)) }
+        val lines = visible.map { pts ->
+            if (pts.isEmpty()) return@map null
+            val path = Path()
+            pts.forEachIndexed { i, (t, v) ->
+                if (i == 0 || t - pts[i - 1].first > 8 * 3_600_000L) path.moveTo(x(t), y(v, lo, hi))
+                else path.lineTo(x(t), y(v, lo, hi))
+            }
+            val (lt, lv) = pts.last()
+            Line(path, x(lt), y(lv, lo, hi))
+        }
+        return Plot(lo, hi, lines, ticks)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val (lo, hi, lines, ticks) = plot ?: return
+        val h = height.toFloat()
         if (metric == Metric.CURRENT) {
-            val bandTop = y(minOf(hi, CurrentConfidence.LOW_MA))
-            val bandBottom = y(maxOf(lo, -CurrentConfidence.LOW_MA))
+            val bandTop = y(minOf(hi, CurrentConfidence.LOW_MA), lo, hi)
+            val bandBottom = y(maxOf(lo, -CurrentConfidence.LOW_MA), lo, hi)
             if (bandTop < bandBottom) {
                 paint.style = Paint.Style.FILL; paint.color = Palette.quiet; paint.alpha = 24
                 canvas.drawRect(left, bandTop, right, bandBottom, paint)
@@ -1397,44 +1431,40 @@ class BatteryGraph(context: android.content.Context, private val series: List<Li
             }
         }
         paint.textSize = 10f * d
-        for (v in listOf(lo, (lo + hi) / 2, hi)) {
+        for ((y, label) in ticks) {
             paint.style = Paint.Style.STROKE; paint.strokeWidth = 1f; paint.color = Palette.hairline
-            canvas.drawLine(left, y(v), right, y(v), paint)
+            canvas.drawLine(left, y, right, y, paint)
             paint.style = Paint.Style.FILL; paint.color = Palette.quiet
-            canvas.drawText(tick(v), 0f, y(v) + 4f * d, paint)
+            canvas.drawText(label, 0f, y + 4f * d, paint)
         }
         if (metric == Metric.CURRENT && lo < 0 && hi > 0) {
             paint.style = Paint.Style.STROKE; paint.color = Palette.quiet
-            canvas.drawLine(left, y(0.0), right, y(0.0), paint)
+            val zero = y(0.0, lo, hi)
+            canvas.drawLine(left, zero, right, zero, paint)
         }
-        visible.forEachIndexed { index, pts ->
-            if (pts.isEmpty()) return@forEachIndexed
+        lines.forEachIndexed { index, line ->
+            if (line == null) return@forEachIndexed
             paint.color = colors[index % colors.size]
             paint.strokeWidth = 2.5f * d
             paint.strokeCap = Paint.Cap.ROUND
             paint.strokeJoin = Paint.Join.ROUND
             paint.style = Paint.Style.STROKE
-            val path = Path()
-            pts.forEachIndexed { i, (t, v) ->
-                if (i == 0 || t - pts[i - 1].first > 8 * 3_600_000L) path.moveTo(x(t), y(v)) else path.lineTo(x(t), y(v))
-            }
-            canvas.drawPath(path, paint)
-            val (lt, lv) = pts.last()
+            canvas.drawPath(line.path, paint)
             paint.style = Paint.Style.FILL
             paint.color = Color.WHITE
-            canvas.drawCircle(x(lt), y(lv), 5f * d, paint)
+            canvas.drawCircle(line.lastX, line.lastY, 5f * d, paint)
             paint.color = colors[index % colors.size]
-            canvas.drawCircle(x(lt), y(lv), 3.5f * d, paint)
+            canvas.drawCircle(line.lastX, line.lastY, 3.5f * d, paint)
         }
         cursorMs?.let { t ->
             paint.style = Paint.Style.STROKE; paint.strokeWidth = 1.5f * d; paint.color = Palette.ink
             canvas.drawLine(x(t), top, x(t), bottom, paint)
             paint.style = Paint.Style.FILL
             series.forEachIndexed { i, data ->
-                val r = nearest(data, t) ?: return@forEachIndexed
+                val r = nearestHistoryReading(data, t) ?: return@forEachIndexed
                 val v = value(r) ?: return@forEachIndexed
                 paint.color = colors[i % colors.size]
-                canvas.drawCircle(x(r.timeMs), y(v), 4.5f * d, paint)
+                canvas.drawCircle(x(r.timeMs), y(v, lo, hi), 4.5f * d, paint)
             }
         }
         paint.style = Paint.Style.FILL

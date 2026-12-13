@@ -31,6 +31,7 @@ object GuideSteps {
         object No : Action
         object Skip : Action
         object Later : Action
+        object Close : Action
     }
     data class Button(val label: String, val action: Action)
     data class Page(val instruction: String, val primary: Button? = null, val secondary: Button? = null)
@@ -63,6 +64,7 @@ object GuideSteps {
         val locationKnown: Boolean = false,
     ) {
         val finished get() = current == steps.size
+        val needsTick get() = active && !finished
         fun isDone(index: Int) = done and (1 shl index) != 0
         fun isSkipped(index: Int) = skipped and (1 shl index) != 0
     }
@@ -146,7 +148,7 @@ object GuideSteps {
         fun start(scope: Scope = Scope.MY_DEVICES, seconds: Int = 90, text: String = "Press Start.") =
             Page(text, button("Start", Action.Start(scope, seconds)))
         fun question(text: String) = Page(text, button("Yes", Action.Yes), button("No", Action.No))
-        if (s.finished) return Page("You're done. Thank you.")
+        if (s.finished) return Page("You're done. Thank you.", button("Close guide", Action.Close))
         if (s.current in 4..5) {
             if (s.current == 5 && s.subStep == 0) return Page(
                 "Optional. Open Galaxy Wearable from your home screen and disconnect the Ring, or press Skip.",
@@ -217,7 +219,7 @@ object GuideSteps {
                 countdownEndMs = 0, done = s.done and (1 shl previous).inv(),
                 skipped = s.skipped and (1 shl previous).inv(), retryWalk = false, reviewing = previous in 4..5)
         }
-        if (s.finished) return s
+        if (s.finished) return if (event is Tap && event.action == Action.Close) s.copy(active = false) else s
         return when (event) {
             is Tap -> {
                 if (event.action == Action.Later) return s

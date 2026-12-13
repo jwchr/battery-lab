@@ -346,9 +346,8 @@ class RingLinkStream(private val port: RingLinkPort, private val scheduler: Sche
 }
 
 /** A stream that runs nothing and only explains why, for example ring_link with no Ring chosen. */
-class IdleStream(override val id: String, override val kind: String, private val status: String,
-                 private val detail: String = "") : Stream {
+class IdleStream(override val id: String, override val kind: String, private val status: String) : Stream {
     override val nominalRateHz = 0.0
-    override fun start(sink: StreamSink) = sink.status(status, detail)
+    override fun start(sink: StreamSink) = sink.status(status)
     override fun stop() { }
 }

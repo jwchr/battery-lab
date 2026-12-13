@@ -231,7 +231,7 @@ class HomeRfThreadingTest {
         // #105 F12: the half-second refresh only runs while something on screen is changing.
         val src = rf()
         assertTrue(src.contains("if (inForeground && needsTick()) main.postDelayed(this, 500) else ticking = false"))
-        assertTrue(src.contains("private fun needsTick() = starting || orphanRefusal != null || rf.running || stopRequested || wasRunning || guide.active"))
+        assertTrue(src.contains("private fun needsTick() = starting || orphanRefusal != null || rf.running || stopRequested || wasRunning || guide.needsTick"))
         assertTrue(method(src, "render").contains("ensureTicking()"))
         assertTrue(method(src, "queueStart").contains("ensureTicking()"))
         // A screen that replaces a rotated one keeps ticking through a start the old screen queued:

@@ -478,6 +478,28 @@ class GuideStepsTest {
         assertTrue(tap(tonight).finished)
     }
 
+    @Test fun finishingTheGuideStopsItsTick() {
+        val lastStep = at(10)
+        assertTrue(lastStep.needsTick)
+        val finished = tap(lastStep)
+        assertTrue(finished.active)
+        assertTrue(finished.finished)
+        assertFalse(finished.needsTick)
+        assertFalse(GuideSteps.load(GuideSteps.save(finished)).needsTick)
+    }
+
+    @Test fun closingTheFinishedGuidePersistsItsInactiveState() {
+        val finished = tap(at(10))
+        assertEquals("Close guide", GuideSteps.page(finished).primary?.label)
+        val closed = tap(finished)
+        assertFalse(closed.active)
+        assertEquals(closed, GuideSteps.load(GuideSteps.save(closed)))
+        val fresh = GuideSteps.start(1_000)
+        assertTrue(fresh.active)
+        assertEquals(0, fresh.current)
+        assertEquals(0, fresh.done)
+    }
+
     @Test fun everyAnswerSurvivesReloadIncludingNo() {
         for ((step, sub, key) in listOf(Triple(0, 1, "answer_precise_prompt"), Triple(3, 5, "answer_privacy_listed"),
             Triple(6, 2, "answer_ring_not_connected"), Triple(8, 1, "answer_ring_battery"), Triple(9, 0, "answer_wearable_connected"))) {

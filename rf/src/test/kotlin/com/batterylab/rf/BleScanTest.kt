@@ -75,6 +75,23 @@ class BleScanTest {
         assertEquals(1, port.starts)
     }
 
+    @Test fun bothStreamsFollowLocationChangesWithoutRestartingTheScan() {
+        val port = FakeScanPort(); val sch = FakeScheduler()
+        val h = hub(port, sch)
+        val scan = RecordingSink(); val others = RecordingSink()
+        h.scanStream.start(scan); h.othersStream.start(others)
+        assertEquals(listOf(Status.RECORDING, Status.RECORDING), listOf(scan.last(), others.last()))
+        port.location = false
+        sch.advance(SEC)
+        assertEquals(listOf(Status.LOCATION_OFF, Status.LOCATION_OFF), listOf(scan.last(), others.last()))
+        port.location = true
+        sch.advance(SEC)
+        assertEquals(listOf(Status.RECORDING, Status.RECORDING), listOf(scan.last(), others.last()))
+        assertEquals(1, port.starts)
+        assertEquals(0, port.stops)
+        h.scanStream.stop()
+    }
+
     @Test fun aFullQueueRaisesDroppedAndDoesNotBlock() {
         val port = FakeScanPort(); val sch = FakeScheduler()
         val h = hub(port, sch, capacity = 100)

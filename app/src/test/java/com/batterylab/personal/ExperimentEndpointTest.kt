@@ -12,6 +12,12 @@ class ExperimentEndpointTest {
     private fun choose(mode: String, shown: Int?, latest: Reading?, address: Boolean = true) =
         ExperimentEndpoint.choose(mode, shown, latest, now, address, widget)
 
+    @Test fun picksTheFirstUnusedStartAtOrAfterTheReading() {
+        assertEquals(now, ExperimentEndpoint.nextFreeStart(now, setOf(now - 1, now + 1)))
+        assertEquals(now + 1, ExperimentEndpoint.nextFreeStart(now, setOf(now, now + 2)))
+        assertEquals(now + 2, ExperimentEndpoint.nextFreeStart(now, setOf(now, now + 1)))
+    }
+
     @Test fun usesDeduplicatedWidgetReadingEvenWhenItsTimestampIsOld() {
         // The widget still shows 71%; the stored row is from when 71% was first seen 4 min ago.
         val latest = r(4, 71)

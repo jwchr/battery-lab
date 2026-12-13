@@ -493,11 +493,16 @@ class BatteryStore private constructor(context: Context) :
 
     fun startExperiment(device: String, mode: String, reading: Reading) {
         require(mode in EXPERIMENT_MODES)
-        check(activeExperiment() == null) { "Finish the existing experiment first" }
-        writableDatabase.insertOrThrow("experiments", null, ContentValues().apply {
-            put("device", device); put("mode", mode)
-            put("start_ms", reading.timeMs); put("start_pct", reading.percent)
-        })
+        writeTransaction { db ->
+            check(activeExperiment() == null) { "Finish the existing experiment first" }
+            val usedStarts = queryExperiments(Int.MAX_VALUE, "device=? AND mode=? AND start_ms>=?",
+                arrayOf(device, mode, reading.timeMs.toString())).mapTo(HashSet()) { it.startMs }
+            val startMs = ExperimentEndpoint.nextFreeStart(reading.timeMs, usedStarts)
+            db.insertOrThrow("experiments", null, ContentValues().apply {
+                put("device", device); put("mode", mode)
+                put("start_ms", startMs); put("start_pct", reading.percent)
+            })
+        }
     }
 
     /**
@@ -534,9 +539,9 @@ class BatteryStore private constructor(context: Context) :
         queryExperiments(limit, if (where == null) "abandoned_ms IS NULL" else "($where) AND abandoned_ms IS NULL")
 
     // Backups and restore deduplication also need the rows hidden from normal reads.
-    private fun queryExperiments(limit: Int, where: String?): List<Experiment> {
+    private fun queryExperiments(limit: Int, where: String?, args: Array<String>? = null): List<Experiment> {
         val result = mutableListOf<Experiment>()
-        readableDatabase.query("experiments", null, where, null, null, null,
+        readableDatabase.query("experiments", null, where, args, null, null,
             "start_ms DESC", limit.toString()).use { c ->
             while (c.moveToNext()) {
                 fun nullableLong(name: String): Long? {
@@ -821,6 +826,10 @@ class BatteryStore private constructor(context: Context) :
                 if (line.isBlank()) continue
                 val f = CsvCodec.parseLine(line)
                 fun get(name: String): String? = col[name]?.let { f.getOrNull(it) }?.takeIf { it.isNotEmpty() }
+                if (!CsvCodec.hasAllFields(f, head.size)) {
+                    if (get("kind") == "experiment") skippedDamaged++
+                    continue
+                }
                 val time = get("timestamp_utc")?.let(parseTime) ?: continue
                 // Old exports may carry "ring:<address>"; v2 folded those into one Ring history.
                 val device = get("device")?.let { if (it.startsWith("ring:")) RING_ID else it } ?: continue
@@ -946,7 +955,7 @@ class BatteryStore private constructor(context: Context) :
             logProbe("experiment", "Restore skipped $skippedRunning running test(s): a test was already running here")
         } catch (_: Exception) {}
         if (skippedDamaged > 0) try {
-            logProbe("experiment", "Restore skipped $skippedDamaged test row(s) with a missing or impossible end")
+            logProbe("experiment", "Restore skipped $skippedDamaged damaged test row(s)")
         } catch (_: Exception) {}
         return added to addedExp
     }
@@ -1019,6 +1028,8 @@ internal class ReadingImportDedupe {
 
 /** CSV helpers shared by export and restore; pure so they can be tested. */
 object CsvCodec {
+    internal fun hasAllFields(fields: List<String>, headerSize: Int): Boolean = fields.size >= headerSize
+
     fun quote(value: String): String {
         // A leading apostrophe is escaped too, so a real "'=x" survives the round trip.
         val safe = if (value.isNotEmpty() && value[0] in DEFUSE) "'$value" else value
@@ -1061,8 +1072,6 @@ object CsvCodec {
         }
         return sb.toString()
     }
-
-    fun parseUtc(s: String): Long? = utcParser()(s)
 
     /** One reusable parser for loops; not thread-safe, so make one per caller. */
     fun utcParser(): (String) -> Long? {

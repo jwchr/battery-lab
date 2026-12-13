@@ -26,6 +26,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class RingReader(
     private val context: Context,
     private val address: String,
+    private val trigger: String?,
     private val completion: (Reading?, String?) -> Unit
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -274,7 +275,7 @@ class RingReader(
             if (finished.get() || uuid != NOTIFY_UUID) return
             val report = RingBatteryProtocol.parseDetailedReport(value) ?: return
             complete(Reading(BatteryStore.RING_ID, System.currentTimeMillis(), report.percent,
-                report.charging, "ring_ble", detail = ReadingDetail.clock(context, null)
+                report.charging, "ring_ble", detail = ReadingDetail.clock(context, trigger)
                     .copy(rssiDbm = rssi, rawExtra = report.rawExtra)), null)
         }
     }

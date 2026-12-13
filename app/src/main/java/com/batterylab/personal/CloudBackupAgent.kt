@@ -118,9 +118,12 @@ class CloudBackupAgent : BackupAgent() {
             if (!file.exists() || tries >= MAX_TRIES) {
                 // Out of tries: stop importing, but keep the restored file in place as the cloud copy
                 // until the local history catches up (see onFullBackup), so it isn't overwritten.
-                if (file.exists()) File(dir(context), HELD).writeText(tries.toString())
-                marker.delete()
-                if (tries >= MAX_TRIES) store.logProbe("backup", "Cloud restore gave up after $tries tries")
+                bestEffort {
+                    // Keep the pending marker if the hold could not be written.
+                    if (file.exists()) File(dir(context), HELD).writeText(tries.toString())
+                    marker.delete()
+                }
+                if (tries >= MAX_TRIES) bestEffort { store.logProbe("backup", "Cloud restore gave up after $tries tries") }
                 return
             }
             // Only a failure counts as a try: a process killed mid-import keeps its committed
@@ -131,9 +134,13 @@ class CloudBackupAgent : BackupAgent() {
                 PollScheduler.afterImport(context, store)
                 store.logProbe("backup", "Cloud restore imported $readings readings, $experiments experiments")
             } catch (e: Throwable) {
-                marker.writeText((tries + 1).toString())
-                store.logProbe("backup", "Cloud restore failed: ${e.javaClass.simpleName}")
+                bestEffort { marker.writeText((tries + 1).toString()) }
+                bestEffort { store.logProbe("backup", "Cloud restore failed: ${e.javaClass.simpleName}") }
             }
         }
     }
+}
+
+internal inline fun bestEffort(action: () -> Unit) {
+    try { action() } catch (_: Throwable) {}
 }

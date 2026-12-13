@@ -29,6 +29,12 @@ object ExperimentEndpoint {
 
     internal fun importKey(e: Experiment) = importKey(e.device, e.mode, e.startMs)
 
+    internal fun nextFreeStart(readingMs: Long, usedStarts: Set<Long>): Long {
+        var startMs = readingMs
+        while (startMs in usedStarts) startMs = Math.addExact(startMs, 1L)
+        return startMs
+    }
+
     internal fun abandonmentToApply(local: Experiment, backupMs: Long?): Long? =
         if (local.endMs == null) ContextRows.markToApply(local.abandonedMs, backupMs) else null
 

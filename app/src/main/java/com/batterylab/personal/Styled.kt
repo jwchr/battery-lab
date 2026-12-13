@@ -231,10 +231,19 @@ abstract class StyledActivity : Activity() {
         }
     }
 
-    protected fun LinearLayout.button(text: String, primary: Boolean = false, onClick: () -> Unit) {
-        addView(makeButton(text, primary, onClick), LinearLayout.LayoutParams(-1, dp(46)).apply {
+    protected fun LinearLayout.button(text: String, primary: Boolean = false, onClick: () -> Unit): View {
+        val button = makeButton(text, primary, onClick)
+        addView(button, LinearLayout.LayoutParams(-1, dp(46)).apply {
             topMargin = dp(8)
         })
+        return button
+    }
+
+    protected fun toast(message: String) {
+        if (message.length > 90) {
+            if (!isFinishing && !isDestroyed)
+                AlertDialog.Builder(this).setMessage(message).setPositiveButton("OK", null).show()
+        } else Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }
 
     protected fun chip(text: String, dot: Int) = TextView(this).apply {

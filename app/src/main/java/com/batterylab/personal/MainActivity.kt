@@ -1,7 +1,6 @@
 package com.batterylab.personal
 
 import android.Manifest
-import android.app.Activity
 import android.app.AlertDialog
 import android.appwidget.AppWidgetManager
 import android.content.Intent
@@ -22,7 +21,6 @@ import android.view.View
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import java.io.File
 import java.io.InputStream
@@ -189,6 +187,9 @@ class MainActivity : StyledActivity() {
         val slotLabels: Map<WidgetSlot, String?>
     )
 
+    private data class HistoryWindow(val fromMs: Long, val readings: List<Reading>)
+    private val historyCache = StatsCache<BatteryStore.StatsVersion, MutableMap<Pair<String, Int>, HistoryWindow>>()
+
     private fun load(widget: WidgetSnapshot?, includeLab: Boolean): Loaded {
         val app = applicationContext
         val now = System.currentTimeMillis()
@@ -200,13 +201,24 @@ class MainActivity : StyledActivity() {
         val interval = PollScheduler.intervalMinutes(app)
         val missing = SamsungWidgetSource.missingDevices(app)
         val thisWeek = weekStart(now)
+        val windows = historyCache.get(store.statsVersion()) { mutableMapOf() }
+        fun historySince(id: String, weeks: Int, fromMs: Long): List<Reading> {
+            val key = id to weeks
+            val window = windows[key]
+            // Keep the cutoff exact even as time passes between renders or the clock moves back.
+            if (window != null && window.fromMs <= fromMs) {
+                val first = window.readings.indexOfFirst { it.timeMs >= fromMs }
+                return if (first < 0) emptyList() else window.readings.subList(first, window.readings.size)
+            }
+            return store.since(id, fromMs).also { windows[key] = HistoryWindow(fromMs, it) }
+        }
         val histories = devices.map { (id, _) ->
             val recentStart = now - HomeHistory.RECENT_WEEKS * 7 * 86_400_000L
-            val recent = store.since(id, recentStart)
+            val recent = historySince(id, HomeHistory.RECENT_WEEKS, recentStart)
             val life = HomeHistory.life(recent, gaps, thisWeek, ::weekStart)
             val weeks = HomeHistory.lifeWindowWeeks(life, recentStart, ::weekStart)
             if (weeks == HomeHistory.RECENT_WEEKS) recent to life else {
-                val full = store.since(id, now - weeks * 7 * 86_400_000L)
+                val full = historySince(id, weeks, now - weeks * 7 * 86_400_000L)
                 full to HomeHistory.life(full, gaps, thisWeek, ::weekStart)
             }
         }
@@ -240,30 +252,32 @@ class MainActivity : StyledActivity() {
             widget?.slots?.associateWith { SamsungWidgetSource.labelFor(app, it.fingerprint) } ?: emptyMap())
     }
 
-    private fun render() {
+    private fun render(force: Boolean = false) {
         val generation = ++renderGeneration
         val widget = widgetSnapshot
         val includeLab = labOpen
         if (body.childCount == 0) body.addView(label("Loading your history…", 13f, Palette.quiet)
             .apply { setPadding(dp(6), dp(4), dp(6), 0) })
         Background.io.execute {
+            if (force) historyCache.clear()
             if (isDestroyed || isFinishing || generation != renderGeneration) return@execute
             val started = android.os.SystemClock.elapsedRealtime()
-            val loaded = try { load(widget, includeLab) } catch (e: Exception) {
-                android.util.Log.w(TAG, "Home load failed", e); null
-            }
+            val result = SectionResult.capture { load(widget, includeLab) }
             val loadMs = android.os.SystemClock.elapsedRealtime() - started
             Background.onMain {
                 if (isDestroyed || isFinishing || generation != renderGeneration) return@onMain
-                if (loaded == null) {
-                    body.removeAllViews()
-                    body.addView(label("Couldn't read the stored history. Try again in a moment.", 13f, Palette.quiet))
-                    body.addView(label(HISTORY_LOAD_ADVICE, 13f, Palette.quiet))
-                    // Clearing first brings back "Loading your history…" so the tap shows it worked.
-                    body.button("Try again", primary = true) { body.removeAllViews(); render() }
-                    return@onMain
+                when (result) {
+                    is SectionResult.Failed -> {
+                        val exceptionName = result.cause.javaClass.simpleName
+                        android.util.Log.w(TAG, "Home load failed: $exceptionName")
+                        body.removeAllViews()
+                        body.addView(label(historyLoadMessage(exceptionName), 13f, Palette.quiet))
+                        body.addView(label(HISTORY_LOAD_ADVICE, 13f, Palette.quiet))
+                        // Clearing first brings back "Loading your history…" so the tap shows it worked.
+                        body.button("Try again", primary = true) { body.removeAllViews(); render(force = true) }
+                    }
+                    is SectionResult.Ok -> show(result.value, loadMs, generation)
                 }
-                show(loaded, loadMs, generation)
             }
         }
     }
@@ -273,15 +287,13 @@ class MainActivity : StyledActivity() {
         val oldScroll = scroll.scrollY
         body.removeAllViews()
         val exempt = (getSystemService(POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(packageName)
-        renderHeader(exempt)
+        renderHeader()
         val ringAddress = l.ringAddress
         val devices = l.devices
         if (!exempt) section("Heads up", "Background checks may pause for hours",
             "Android limits apps it thinks you don't use. Set Battery Lab's battery usage to Unrestricted " +
                 "(App info → Battery → Unrestricted) so it keeps checking every ${PollScheduler.intervalLabel(l.interval)}.", fill = Palette.amberSoft).apply {
-            button("Open Battery Lab app info", primary = true) {
-                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
-            }
+            button("Open Battery Lab app info", primary = true) { openAppInfo() }
         }
         if (!l.widgetConnected) section("Get started", "Follow your Ring and Watch",
             "Battery Lab reads the numbers Samsung's Battery widget already shows. No Bluetooth, no extra wakeups.").apply {
@@ -336,7 +348,8 @@ class MainActivity : StyledActivity() {
 
         val backupOn = l.backupOn
         val singleFile = l.singleFile
-        val backup = backupCardText(backupOn, l.backupFailCount, l.lastBackupMs?.let { BatteryStore.format(it) }, singleFile)
+        val backup = backupCardText(backupOn, l.backupFailCount, l.lastBackupMs?.let { BatteryStore.format(it) },
+            singleFile, l.lastBackupMs, System.currentTimeMillis())
         fun pickFolder() = startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_BACKUP)
         section("Backup", backup.title, backup.text, tag = backup.tag).apply {
             if (!backupOn) button("Choose a Drive folder", primary = true) { pickFolder() }
@@ -429,7 +442,7 @@ class MainActivity : StyledActivity() {
             "near the same charge, and alternate the order. Only Ring monitoring polls Bluetooth; the others keep it off.").apply {
             val active = l.active
             if (active != null) {
-                addView(label("ACTIVE: ${modeName(active.mode).uppercase(Locale.US)} · " +
+                addView(label("${modeName(active.mode).uppercase(Locale.US)} (still running) · " +
                     "started ${BatteryStore.format(active.startMs)} at ${active.startPct}%", 14f, ink, true))
                 addView(label("Elapsed: ${f((System.currentTimeMillis() - active.startMs) / 3_600_000.0)}h · Target 12h · " +
                     "set aside without a result after ${ExperimentEndpoint.MAX_RUN_MS / 3_600_000L}h", 13f, quiet))
@@ -452,9 +465,9 @@ class MainActivity : StyledActivity() {
             if (results.isEmpty()) addView(label("No completed tests yet", 13f, quiet))
             for (r in results.take(8)) {
                 val e = r.experiment
+                val percentages = "${e.startPct}%" + (e.endPct?.let { " → $it%" } ?: "")
                 addView(label("${modeName(e.mode)} · ${BatteryStore.format(e.startMs)} · " +
-                    "${e.startPct}% → ${e.endPct?.let { "$it%" } ?: "running"} " +
-                    (r.rate?.let { "(${f(it)} pp/hour)" } ?: r.quarantine?.let { "(set aside: $it)" } ?: ""), 13f, quiet))
+                    "$percentages ${experimentStatusText(r)}", 13f, quiet))
             }
             for ((armA, armB) in listOf("baseline" to "monitoring", "ring_alone" to "ring_with_watch")) {
                 val c = ExperimentStats.compare(results, armA, armB)
@@ -557,7 +570,7 @@ class MainActivity : StyledActivity() {
         }
     }
 
-    private fun renderHeader(exempt: Boolean) {
+    private fun renderHeader() {
         body.addView(LinearLayout(this).apply {
             gravity = android.view.Gravity.CENTER_VERTICAL
             setPadding(dp(4), dp(6), dp(4), dp(18))
@@ -762,7 +775,7 @@ class MainActivity : StyledActivity() {
                 if (snap.slots.any { l.slotLabels[it] == null })
                     addView(label("Unlabeled devices are not recorded. Compare with your home-screen widget to label them.", 12f, quiet))
             }
-            button("Read widget now") { refreshWidget(); render() }
+            button("Read widget now") { refreshWidget(); render(force = true) }
             button("Disconnect widget source") {
                 confirm("Disconnect Samsung's Battery widget?", "Ring and Watch readings stop until you connect it again. Your history stays.",
                     "Disconnect widget source", "Cancel") {
@@ -1339,14 +1352,27 @@ class MainActivity : StyledActivity() {
 
     private fun f(number: Double): String = String.format(Locale.US, "%.2f", number)
 
+    private fun openAppInfo() {
+        launchSafely {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+        }
+    }
+
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode != REQUEST_BLUETOOTH) return
         val action = pendingRingAction
         pendingRingAction = null
-        if (action == null || isDestroyed || isFinishing) return
-        if (grantResults.firstOrNull() != PackageManager.PERMISSION_GRANTED) {
-            toast(NEARBY_DEVICES_REQUIRED)
+        if (action == null || grantResults.isEmpty() || isDestroyed || isFinishing) return
+        if (grantResults[0] != PackageManager.PERMISSION_GRANTED) {
+            val permission = permissions.firstOrNull()
+            if (permission != null && !shouldShowRequestPermissionRationale(permission)) {
+                AlertDialog.Builder(this)
+                    .setMessage("Nearby devices is turned off for Battery Lab. Turn it on in App info → Permissions.")
+                    .setPositiveButton("Open App info") { _, _ -> openAppInfo() }
+                    .setNegativeButton("Not now", null)
+                    .show()
+            } else toast(NEARBY_DEVICES_REQUIRED)
             return
         }
         when (action) {
@@ -1363,8 +1389,6 @@ class MainActivity : StyledActivity() {
     }
 }
 
-/** Simple timestamp-proportional history visualization. No invented or interpolated readings. */
-/** 48-hour line chart on a light card: hairline grid, device-colored lines, emphasized latest point. */
 /**
  * The 48-hour graph. Shows one metric at a time (percent, voltage, current, power or
  * temperature) and can be scrubbed: drag a finger across it and [onScrub] gets a readout of the
@@ -1374,8 +1398,8 @@ class BatteryGraph(context: android.content.Context, private val series: List<Li
                    private val colors: List<Int>, private val names: List<String> = emptyList(),
                    /** Raw current-counter units per mA, when verified; current and power need it. */
                    private val unitsPerMa: Double? = null) : View(context) {
-    enum class Metric(val label: String, val unit: String) {
-        PERCENT("Charge", "%"), VOLTAGE("Voltage", "mV"), CURRENT("Current", "mA"), POWER("Power", "W"), TEMP("Temp", "\u00b0C")
+    enum class Metric(val label: String) {
+        PERCENT("Charge"), VOLTAGE("Voltage"), CURRENT("Current"), POWER("Power"), TEMP("Temp")
     }
 
     var metric = Metric.PERCENT

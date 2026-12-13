@@ -10,6 +10,7 @@ import android.graphics.Typeface
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
@@ -28,6 +29,10 @@ internal class StatsCache<K, V : Any> {
     @Synchronized fun get(key: K, cacheable: (V) -> Boolean = { true }, compute: () -> V): V {
         entry?.let { if (it.first == key) return it.second }
         return compute().also { entry = if (cacheable(it)) key to it else null }
+    }
+
+    @Synchronized fun clear() {
+        entry = null
     }
 }
 
@@ -58,12 +63,15 @@ class StatsActivity : StyledActivity() {
         super.onDestroy()
     }
 
-    private class Loaded(
+    private data class PhoneHealth(val cycles: Int?, val status: String, val chemistry: String?,
+                                   val voltage: String?, val temperature: String?)
+
+    private data class Loaded(
         val computed: StatsPrecomputer.Result,
         val spec: PhoneSpec?,
-        val sticky: Intent?,
+        val phoneHealth: PhoneHealth,
         val firmware: String,
-        val selfCost: SelfCostSnapshot?,
+        val selfCost: String?,
         val gapNotes: List<GapReasons.GapNote>,
         val interval: Int,
     )
@@ -72,6 +80,7 @@ class StatsActivity : StyledActivity() {
                                  val rate: Double, val rateIsSet: Boolean, val zone: ZoneId, val timeBucket: Long)
 
     @Volatile private var renderGeneration = 0
+    private var lastShown: Loaded? = null
     private var journalDialog: android.app.AlertDialog? = null
 
     override fun iconFor(eyebrow: String): String? = SECTION_ICONS[eyebrow]
@@ -81,31 +90,39 @@ class StatsActivity : StyledActivity() {
      * which grows with history. It now runs on [Background.io]; only view building stays here.
      * A newer render (resume, journal edit) supersedes an older one still loading.
      */
-    private fun render() {
+    private fun render(force: Boolean = false) {
         val generation = ++renderGeneration
         if (body.childCount == 0) {
             renderTitle()
             body.addView(label("Crunching your history…", 13f, Palette.quiet).apply { setPadding(dp(6), dp(4), dp(6), 0) })
         }
         Background.io.execute {
+            if (force) cache.clear()
             // A newer render or a closed screen makes this load pointless; skip it before the work.
             if (isDestroyed || isFinishing || generation != renderGeneration) return@execute
             val started = android.os.SystemClock.elapsedRealtime()
-            val loaded = try { load() } catch (e: Exception) {
-                android.util.Log.w(TAG, "Stats load failed", e); null
-            }
+            val result = SectionResult.capture { load() }
             val loadMs = android.os.SystemClock.elapsedRealtime() - started
             Background.onMain {
                 if (isDestroyed || isFinishing || generation != renderGeneration) return@onMain
-                val shown = android.os.SystemClock.elapsedRealtime()
-                if (loaded == null) {
-                    body.removeAllViews(); renderTitle()
-                    body.addView(label("Couldn't read the stored history. Try again in a moment.", 13f, Palette.quiet))
-                    body.addView(label(HISTORY_LOAD_ADVICE, 13f, Palette.quiet))
-                    body.button("Try again", primary = true) { body.removeAllViews(); render() }
-                    return@onMain
+                val loaded = when (result) {
+                    is SectionResult.Failed -> {
+                        val exceptionName = result.cause.javaClass.simpleName
+                        android.util.Log.w(TAG, "Stats load failed: $exceptionName")
+                        lastShown = null
+                        body.removeAllViews(); renderTitle()
+                        body.addView(label(historyLoadMessage(exceptionName), 13f, Palette.quiet))
+                        body.addView(label(HISTORY_LOAD_ADVICE, 13f, Palette.quiet))
+                        body.button("Try again", primary = true) { body.removeAllViews(); render(force = true) }
+                        return@onMain
+                    }
+                    is SectionResult.Ok -> result.value
                 }
+                // Reuse the cards only when the history result and the live fields are unchanged.
+                if (!force && lastShown?.computed === loaded.computed && lastShown == loaded) return@onMain
+                val shown = android.os.SystemClock.elapsedRealtime()
                 show(loaded)
+                lastShown = loaded
                 android.util.Log.i(TAG, "Stats: ${loaded.computed.readingCount} readings, load ${loadMs} ms (background), " +
                     "views ${android.os.SystemClock.elapsedRealtime() - shown} ms (main)")
             }
@@ -142,10 +159,25 @@ class StatsActivity : StyledActivity() {
                 key.rate, key.rateIsSet, { UsageSource.label(this, it) })
             StatsPrecomputer.compute(raw, now)
         }
-        return Loaded(computed, PhoneSpecs.forModel(Build.MODEL),
-            registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)), CapabilityProbe.firmware(),
+        val sticky = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val status = when (sticky?.getIntExtra(BatteryManager.EXTRA_HEALTH, -1)) {
+            BatteryManager.BATTERY_HEALTH_GOOD -> "Good"
+            BatteryManager.BATTERY_HEALTH_OVERHEAT -> "Overheating"
+            BatteryManager.BATTERY_HEALTH_DEAD -> "Dead"
+            BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE -> "Over voltage"
+            BatteryManager.BATTERY_HEALTH_COLD -> "Cold"
+            else -> "Unknown"
+        }
+        val health = PhoneHealth(
+            if (Build.VERSION.SDK_INT >= 34) sticky?.getIntExtra(BatteryManager.EXTRA_CYCLE_COUNT, -1)?.takeIf { it > 0 } else null,
+            status, sticky?.getStringExtra(BatteryManager.EXTRA_TECHNOLOGY),
+            sticky?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1)?.takeIf { it > 0 }
+                ?.let { String.format(Locale.US, "%.2f V", it / 1000.0) },
+            sticky?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
+                ?.takeIf { it in BatteryStats.VALID_TEMP_TENTHS_C }?.let { "${f1(it / 10.0)}°C" })
+        return Loaded(computed, PhoneSpecs.forModel(Build.MODEL), health, CapabilityProbe.firmware(),
             // Not cached: Android's counts move on their own. A phone that refuses just hides the line.
-            try { SelfCost.read(this) } catch (_: Exception) { null },
+            SelfCost.line(try { SelfCost.read(this) } catch (_: Exception) { null }),
             GapRecorder.load(this), PollScheduler.intervalMinutes(this))
     }
 
@@ -178,7 +210,7 @@ class StatsActivity : StyledActivity() {
             val t0 = android.os.SystemClock.elapsedRealtime(); block()
             sectionMs += name to android.os.SystemClock.elapsedRealtime() - t0
         }
-        timed("health") { sectionValue("Phone battery capacity", r.health) { renderPhoneHealth(it.phoneCapacity, it.capacity, l.spec, l.sticky) } }
+        timed("health") { sectionValue("Phone battery capacity", r.health) { renderPhoneHealth(it.phoneCapacity, it.capacity, l.spec, l.phoneHealth) } }
         timed("planner") { sectionValue("Will it last?", r.planner, ::renderPlanner) }
         timed("drain") { sectionValue("What's draining it", r.drain) { renderDrain(it, r.now) } }
         timed("nights") { sectionValue("Asleep and idle", r.nights) { renderNights(it, r.now) } }
@@ -203,7 +235,7 @@ class StatsActivity : StyledActivity() {
         timed("temperature") { sectionValue("Temperature", r.temperature) { it?.let { t -> renderTemperature(t, r.now) } } }
         timed("fun") { sectionValue("Just for fun", r.funFacts) { it?.let(::renderFun) } }
         timed("coverage") { sectionValue("Data coverage", r.coverage) { renderCoverage(devices, it, r.gaps, l.gapNotes, r.now) } }
-        timed("overhead") { sectionValue("What Battery Lab costs", r.overhead) { renderOverhead(it, SelfCost.line(l.selfCost)) } }
+        timed("overhead") { sectionValue("What Battery Lab costs", r.overhead) { renderOverhead(it, l.selfCost) } }
         timed("capabilities") { sectionValue("What each device can report", r.capabilities) { renderCapabilities(it, l.firmware) } }
         // Which sections still cost main-thread time (audit #4 A6); only the slow ones are listed.
         android.util.Log.i(TAG, "Stats sections (main, >=5 ms): " +
@@ -223,20 +255,12 @@ class StatsActivity : StyledActivity() {
         }
     }
 
-    private fun renderPhoneHealth(estimate: CapacityProxySummary, lab: CapacityEstimate, spec: PhoneSpec?, sticky: Intent?) {
+    private fun renderPhoneHealth(estimate: CapacityProxySummary, lab: CapacityEstimate, spec: PhoneSpec?, phoneHealth: PhoneHealth) {
         val capacity = estimate.estimateMah ?: lab.combinedMah
-        val cycles = if (Build.VERSION.SDK_INT >= 34) sticky?.getIntExtra(BatteryManager.EXTRA_CYCLE_COUNT, -1)?.takeIf { it > 0 } else null
-        val health = when (sticky?.getIntExtra(BatteryManager.EXTRA_HEALTH, -1)) {
-            BatteryManager.BATTERY_HEALTH_GOOD -> "Good"
-            BatteryManager.BATTERY_HEALTH_OVERHEAT -> "Overheating"
-            BatteryManager.BATTERY_HEALTH_DEAD -> "Dead"
-            BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE -> "Over voltage"
-            BatteryManager.BATTERY_HEALTH_COLD -> "Cold"
-            else -> "Unknown"
-        }
+        val cycles = phoneHealth.cycles
         val pct = if (capacity != null && spec != null) (capacity / spec.typicalMah * 100 / 5).roundToInt() * 5 else null
         section("Phone battery capacity", capacity?.let { "About ${fmt(it)} mAh when full (estimate)." } ?: "Measuring\u2026",
-            tag = health).apply {
+            tag = phoneHealth.status).apply {
             addView(LinearLayout(this@StatsActivity).apply {
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(0, dp(8), 0, dp(4))
@@ -260,13 +284,9 @@ class StatsActivity : StyledActivity() {
             }, 11.5f, Palette.quiet).apply { setPadding(0, dp(8), 0, 0) })
             val tiles = mutableListOf<Triple<String, String, String?>>()
             if (cycles != null) tiles += Triple("$cycles", if (cycles == 1) "charge cycle" else "charge cycles", "as counted by Android")
-            sticky?.getStringExtra(BatteryManager.EXTRA_TECHNOLOGY)?.let { tiles += Triple(it, "chemistry", null) }
-            sticky?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1)?.takeIf { it > 0 }?.let {
-                tiles += Triple(String.format(Locale.US, "%.2f V", it / 1000.0), "voltage now", null)
-            }
-            sticky?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)?.takeIf { it in BatteryStats.VALID_TEMP_TENTHS_C }?.let {
-                tiles += Triple("${String.format(Locale.US, "%.1f", it / 10.0)}°C", "temperature now", null)
-            }
+            phoneHealth.chemistry?.let { tiles += Triple(it, "chemistry", null) }
+            phoneHealth.voltage?.let { tiles += Triple(it, "voltage now", null) }
+            phoneHealth.temperature?.let { tiles += Triple(it, "temperature now", null) }
             addTiles(tiles)
             if (lab.sampleCount > 0) addView(label("Full-charge readings: ${lab.saturatedPeakMah?.let { "${fmt(it)} mAh" } ?: "none yet"} (${lab.peakSamples}) \u00b7 " +
                 "slope method: ${lab.slopeCapacityMah?.let { "${fmt(it)} mAh" } ?: "not enough yet"} (${lab.slopeSamples})" +
@@ -349,7 +369,8 @@ class StatsActivity : StyledActivity() {
             addView(eyebrow("Battery used per day").apply { setPadding(0, dp(10), 0, dp(2)) })
             rows.sortedByDescending { it.percentPerDay }.forEach { r ->
                 val (_, name, color) = devices[r.deviceIndex]
-                addView(barRow(name.uppercase(Locale.getDefault()), r.percentPerDay / most, "${r.percentPerDay.roundToInt()}%", color,
+                addView(barRow(name.removePrefix("Galaxy ").uppercase(Locale.getDefault()), r.percentPerDay / most,
+                    "${r.percentPerDay.roundToInt()}%", color,
                     "${f1(r.percentPerDay / 100)} full batteries a day"))
             }
             addView(eyebrow("Charging").apply { setPadding(0, dp(12), 0, 0) })
@@ -399,7 +420,6 @@ class StatsActivity : StyledActivity() {
         }
     }
 
-    /** Audit #4 P0: how much of each recent window every device was actually read. */
     /** Audit #4 roadmap: how much the drain rate swings between stretches, worked out in [load]. */
     private fun renderSpread(devices: List<Triple<String, String, Int>>, spread: List<DrainSpread?>, now: Long) {
         if (spread.all { it == null }) return
@@ -583,7 +603,7 @@ class StatsActivity : StyledActivity() {
                 "Give Battery Lab Usage access and it will line up which apps were on screen with how fast the " +
                     "battery dropped. It sees app names and times only, never what's inside them, and it stays on this phone.").apply {
                 button("Open Usage access settings", primary = true) {
-                    startActivity(Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                    launchSafely { startActivity(Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
                 }
             }
             return
@@ -968,7 +988,7 @@ class StatsActivity : StyledActivity() {
                     is SectionResult.Ok -> {
                         // Forget it only once it closes: a failed write leaves it open, and onDestroy must still dismiss it.
                         if (journalDialog === dialog) journalDialog = null
-                        dialog.dismiss(); render()
+                        dialog.dismiss(); render(force = true)
                     }
                     is SectionResult.Failed -> {
                         android.util.Log.w(TAG, "Stats journal $operation failed: ${result.cause.javaClass.simpleName}")
@@ -1033,9 +1053,11 @@ class StatsActivity : StyledActivity() {
             .setMessage("This sends a list of which battery fields work on this phone, with no serials, addresses or " +
                 "device names, to the app you pick next.")
             .setPositiveButton("Share") { _, _ ->
-                startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"; putExtra(Intent.EXTRA_TEXT, json)
-                }, "Share capability list"))
+                launchSafely(SHARE_UNAVAILABLE) {
+                    startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"; putExtra(Intent.EXTRA_TEXT, json)
+                    }, "Share capability list"))
+                }
             }.setNegativeButton("Cancel", null).show()
     }
 
@@ -1045,14 +1067,14 @@ class StatsActivity : StyledActivity() {
         setPadding(0, dp(5), 0, dp(5))
         addView(TextView(this@StatsActivity).apply {
             text = name; textSize = 13f; setTextColor(ink); maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-        }, LinearLayout.LayoutParams(dp(104), -2))
+            ellipsize = TextUtils.TruncateAt.END
+        }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) })
         val fill = fraction.coerceIn(0.03, 1.0).toFloat()
         addView(LinearLayout(this@StatsActivity).apply {
             background = rounded(Palette.track, 4)
             addView(View(this@StatsActivity).apply { background = rounded(Palette.phone, 4) }, LinearLayout.LayoutParams(0, -1, fill))
             addView(View(this@StatsActivity), LinearLayout.LayoutParams(0, -1, 1f - fill))
-        }, LinearLayout.LayoutParams(0, dp(10), 1f))
+        }, LinearLayout.LayoutParams(dp(40), dp(10)).apply { marginEnd = dp(6) })
         addView(TextView(this@StatsActivity).apply {
             val s = android.text.SpannableStringBuilder(value)
             s.setSpan(android.text.style.ForegroundColorSpan(ink), 0, value.length, 0)
@@ -1061,7 +1083,8 @@ class StatsActivity : StyledActivity() {
             s.append("  ").append(hours)
             s.setSpan(android.text.style.AbsoluteSizeSpan(11, true), at, s.length, 0)
             text = s; textSize = 13.5f; setTextColor(Palette.quiet); gravity = Gravity.END; maxLines = 1
-        }, LinearLayout.LayoutParams(dp(92), -2))
+            ellipsize = TextUtils.TruncateAt.END
+        }, LinearLayout.LayoutParams(-2, -2))
     }
 
     /** A small heading inside a card, to group its tiles. */
@@ -1150,7 +1173,7 @@ class StatsActivity : StyledActivity() {
             .setMessage("Cents per kWh, all charges included: your bill's total divided by the kWh used.")
             .setView(LinearLayout(this).apply { setPadding(dp(20), 0, dp(20), 0); addView(input, LinearLayout.LayoutParams(-1, -2)) })
             .setPositiveButton("Save", null)
-            .setNeutralButton("Use default") { _, _ -> PollScheduler.prefs(this).edit().remove(KEY_CENTS_PER_KWH).apply(); render() }
+            .setNeutralButton("Use default") { _, _ -> PollScheduler.prefs(this).edit().remove(KEY_CENTS_PER_KWH).apply(); render(force = true) }
             .setNegativeButton("Cancel", null)
             .show()
         dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
@@ -1161,7 +1184,7 @@ class StatsActivity : StyledActivity() {
             }
             PollScheduler.prefs(this).edit().putFloat(KEY_CENTS_PER_KWH, v.toFloat()).apply()
             dialog.dismiss()
-            render()
+            render(force = true)
         }
     }
 
@@ -1175,9 +1198,9 @@ class StatsActivity : StyledActivity() {
             .setMultiChoiceItems(labels, picked) { _, i, on -> picked[i] = on }
             .setPositiveButton("Hide") { _, _ ->
                 UsageSource.hideApps(this, candidates.filterIndexed { i, _ -> picked[i] })
-                render()
+                render(force = true)
             }
-            .apply { if (hidden > 0) setNeutralButton("Unhide all ($hidden)") { _, _ -> UsageSource.unhideAll(this@StatsActivity); render() } }
+            .apply { if (hidden > 0) setNeutralButton("Unhide all ($hidden)") { _, _ -> UsageSource.unhideAll(this@StatsActivity); render(force = true) } }
             .setNegativeButton("Cancel", null)
             .show()
     }

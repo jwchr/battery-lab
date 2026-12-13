@@ -1132,7 +1132,7 @@ class RfLabActivity : StyledActivity() {
         Background.io.execute {
             if (isDestroyed || isFinishing || generation != sessionsGeneration) return@execute
             val snapshot = try { SavedSessions.load(rf.store, showAll, rf.activeId) } catch (e: Exception) {
-                android.util.Log.w(TAG, "Saved session load failed", e); null
+                android.util.Log.w(TAG, "Saved session load failed: ${e.javaClass.simpleName}"); null
             }
             Background.onMain {
                 if (isDestroyed || isFinishing || generation != sessionsGeneration) return@onMain
@@ -1183,7 +1183,7 @@ class RfLabActivity : StyledActivity() {
         RfRuntime.deletesInFlight.incrementAndGet()
         Background.io.execute {
             val deleted = try { rf.store.delete(id, activeId) } catch (e: Exception) {
-                android.util.Log.w(TAG, "Session delete failed", e); null
+                android.util.Log.w(TAG, "Session delete failed: ${e.javaClass.simpleName}"); null
             } finally { RfRuntime.deletesInFlight.decrementAndGet() }
             Background.onMain {
                 if (isDestroyed || isFinishing) return@onMain
@@ -1239,7 +1239,7 @@ class RfLabActivity : StyledActivity() {
                 RfRuntime.deletesInFlight.incrementAndGet()
                 Background.io.execute {
                     val deleted = try { rf.store.deleteAll(activeId); true } catch (e: Exception) {
-                        android.util.Log.w(TAG, "Delete all sessions failed", e); false
+                        android.util.Log.w(TAG, "Delete all sessions failed: ${e.javaClass.simpleName}"); false
                     } finally { RfRuntime.deletesInFlight.decrementAndGet() }
                     Background.onMain {
                         if (isDestroyed || isFinishing) return@onMain
@@ -1273,17 +1273,22 @@ class RfLabActivity : StyledActivity() {
 
     private fun pickExport(id: String, includeNames: Boolean) {
         if (!archiveActionsEnabled()) return
-        pendingExportNames = includeNames
-        pendingExportId = id
-        startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-            .setType("application/zip").putExtra(Intent.EXTRA_TITLE, "rf-session-$id.zip"), EXPORT_ZIP)
+        if (launchSafely {
+                startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("application/zip").putExtra(Intent.EXTRA_TITLE, "rf-session-$id.zip"), EXPORT_ZIP)
+            }) {
+            pendingExportNames = includeNames
+            pendingExportId = id
+        }
     }
 
     private fun pickImport() {
         if (!archiveActionsEnabled()) return
-        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
-            .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")),
-            IMPORT_ZIP)
+        launchSafely {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")),
+                IMPORT_ZIP)
+        }
     }
 
     @Deprecated("Deprecated in Java")

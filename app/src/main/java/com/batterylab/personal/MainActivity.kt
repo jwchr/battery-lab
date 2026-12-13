@@ -432,7 +432,7 @@ class MainActivity : StyledActivity() {
             button("Enter Ring % manually") { manualReading() }
             button(if (l.ringEnabled) "Stop Ring monitoring"
                 else "Enable Ring monitoring (every ${PollScheduler.intervalLabel(l.interval)})") {
-                if (ringAddress == null) { toast("Choose your Ring first"); return@button }
+                if (ringAddress == null) { toast("Choose your paired Ring first"); return@button }
                 // Do what the button said, even if retiring an expired start changes the setting first.
                 setRingMonitoring(!l.ringEnabled)
             }
@@ -518,8 +518,13 @@ class MainActivity : StyledActivity() {
                 }
             }
             button("Record current phone battery now") {
-                PhoneBattery.read(this@MainActivity, "manual")?.let(::appendReading)
-                render()
+                val reading = PhoneBattery.read(this@MainActivity, "manual")
+                if (reading == null) { toast("Couldn't read the phone battery. Try again."); return@button }
+                appendReading(reading) { saved ->
+                    if (isDestroyed) return@appendReading
+                    toast(if (saved) "Saved: phone at ${reading.percent}%" else "Couldn't save that reading. Try again.")
+                    render()
+                }
             }
             addView(label("For Watch8 data, install the included Wear OS companion and open it once. " +
                 "The optional watch app checks about every 2 hours, as a cross-check on Samsung's widget.", 12f, quiet))
@@ -1076,10 +1081,18 @@ class MainActivity : StyledActivity() {
                     is ExperimentEndpoint.Choice.Use -> next(choice.reading)
                     // A start a newer one replaced must not wake the Ring.
                     ExperimentEndpoint.Choice.ReadBle -> if (current()) readRing(failed, next) else failed()
-                    is ExperimentEndpoint.Choice.Refuse -> { toast(choice.reason); failed() }
+                    is ExperimentEndpoint.Choice.Refuse -> { showRefusal(choice); failed() }
                 }
             }
         }
+    }
+
+    /** The refusal names a way out; when that way is a manual Ring reading, offer it as a button. */
+    private fun showRefusal(choice: ExperimentEndpoint.Choice.Refuse) {
+        if (!choice.canEnterManually) { toast(choice.reason); return }
+        AlertDialog.Builder(this).setTitle("No Ring reading yet").setMessage(choice.reason)
+            .setPositiveButton("Enter Ring %") { _, _ -> manualReading() }
+            .setNegativeButton("Not now", null).show()
     }
 
     private fun startTest(mode: String) {

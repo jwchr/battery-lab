@@ -106,7 +106,8 @@ object ExperimentEndpoint {
         /** Read the Ring over BLE (monitoring arm only). */
         object ReadBle : Choice()
         /** No zero-radio reading is available; the arm must not start or finish now. */
-        data class Refuse(val reason: String) : Choice()
+        /** [canEnterManually]: a fresh manual Ring reading would let this start, so offer that button. */
+        data class Refuse(val reason: String, val canEnterManually: Boolean = false) : Choice()
     }
 
     fun allowsBle(mode: String) = mode == "monitoring"
@@ -133,7 +134,8 @@ object ExperimentEndpoint {
         return Choice.Refuse(
             if (allowsBle(mode)) "No current Ring reading. Label the Ring in the Samsung widget section, enter it manually, or choose your paired Ring."
             else "The Samsung widget isn't showing the Ring right now, and this test must not wake the Ring. " +
-                "Try again once the Ring shows in the widget, or enter its percent manually."
+                "Try again once the Ring shows in the widget, or enter its percent manually.",
+            canEnterManually = true,
         )
     }
 }

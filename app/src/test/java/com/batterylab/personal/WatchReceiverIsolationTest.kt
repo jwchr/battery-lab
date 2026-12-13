@@ -8,6 +8,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WatchReceiverIsolationTest {
+    @Test fun acceptsOnlyPositiveTimestampsAtMostTenMinutesAhead() {
+        val now = 1_700_000_000_000L
+        val minute = 60_000L
+        assertTrue(validWatchTimestamp(now - minute, now))
+        assertTrue(validWatchTimestamp(now, now))
+        assertTrue(validWatchTimestamp(now + 9 * minute, now))
+        assertTrue(validWatchTimestamp(now + 10 * minute, now))
+        assertFalse(validWatchTimestamp(now + 11 * minute, now))
+        assertFalse(validWatchTimestamp(0, now))
+        assertFalse(validWatchTimestamp(-1, now))
+    }
+
     @Test fun aFailedEventDoesNotBlockLaterEvents() {
         val stored = mutableListOf<Int>()
         val deleted = mutableListOf<Int>()

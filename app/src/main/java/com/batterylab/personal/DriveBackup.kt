@@ -26,9 +26,12 @@ object DriveBackup {
     const val KEEP = 2
     private val NAME = Regex("battery-lab-\\d{8}-\\d{6}\\.csv\\.gz")
 
-    /** Dated backup files to delete so the newest [keep] remain; anything not named by us is never touched. */
-    fun toPrune(names: List<String>, keep: Int = KEEP): List<String> =
-        names.filter { NAME.matches(it) }.sortedDescending().drop(keep)
+    /** Dated backup files to delete, reserving one of the [keep] slots for [justWritten] if present. */
+    fun toPrune(names: List<String>, keep: Int = KEEP, justWritten: String? = null): List<String> {
+        val backups = names.filter { NAME.matches(it) }.sortedDescending()
+        if (justWritten == null || justWritten !in backups) return backups.drop(keep)
+        return backups.filter { it != justWritten }.drop((keep - 1).coerceAtLeast(0))
+    }
 
     fun fileName(nowMs: Long): String = "battery-lab-" +
         SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date(nowMs)) + ".csv.gz"
@@ -53,6 +56,9 @@ object DriveBackup {
      */
     private const val RETRY_MS = 3_600_000L
     const val INTERVAL_MS = 12 * 3_600_000L
+
+    internal fun due(nowMs: Long, lastMs: Long, intervalMs: Long): Boolean =
+        nowMs - lastMs !in 0 until intervalMs
 
     fun uri(context: Context): Uri? = PollScheduler.prefs(context).getString(KEY_URI, null)?.let(Uri::parse)
     fun lastBackupMs(context: Context): Long? = PollScheduler.prefs(context).getLong(KEY_LAST, 0L).takeIf { it > 0 }
@@ -91,7 +97,9 @@ object DriveBackup {
             DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { c ->
             while (c.moveToNext()) byName[c.getString(1) ?: continue] = c.getString(0)
         }
-        for (name in toPrune(byName.keys.toList())) try {
+        val docId = DocumentsContract.getDocumentId(doc)
+        val writtenName = byName.entries.firstOrNull { it.value == docId }?.key
+        for (name in toPrune(byName.keys.toList(), justWritten = writtenName)) try {
             DocumentsContract.deleteDocument(resolver, DocumentsContract.buildDocumentUriUsingTree(tree, byName.getValue(name)))
         } catch (_: Exception) { }
     }
@@ -107,7 +115,7 @@ object DriveBackup {
         val uri = tree ?: uri(context) ?: return false
         val last = lastBackupMs(context) ?: 0L
         val now = System.currentTimeMillis()
-        if (!force && now - last < INTERVAL_MS) return false
+        if (!force && !due(now, last, INTERVAL_MS)) return false
         val prefs = PollScheduler.prefs(context)
         val fails = prefs.getInt(KEY_FAILS, 0)
         val wait = if (fails == 0) 0L else minOf(INTERVAL_MS, RETRY_MS shl (fails - 1).coerceAtMost(4))
@@ -116,7 +124,7 @@ object DriveBackup {
         // Cheap check before the full export: the chosen file must still grant write access.
         if (context.contentResolver.persistedUriPermissions.none { it.uri == uri && it.isWritePermission }) {
             prefs.edit().putInt(KEY_FAILS, fails + 1).apply()
-            store.logProbe("backup", "Backup skipped: no write access to the chosen file")
+            bestEffort { store.logProbe("backup", "Backup skipped: no write access to the chosen file") }
             return false
         }
         val staged = java.io.File(context.cacheDir, "backup-staging.csv.gz")
@@ -135,7 +143,7 @@ object DriveBackup {
             true
         } catch (e: Exception) {
             prefs.edit().putInt(KEY_FAILS, fails + 1).apply()
-            store.logProbe("backup", "Backup failed: ${e.javaClass.simpleName}")
+            bestEffort { store.logProbe("backup", "Backup failed: ${e.javaClass.simpleName}") }
             false
         } finally {
             staged.delete()

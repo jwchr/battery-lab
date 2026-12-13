@@ -240,7 +240,7 @@ class BatteryPollService : JobService() {
             return
         }
         val bleStart = android.os.SystemClock.elapsedRealtime()
-        reader = RingReader(applicationContext, address) { reading, error ->
+        reader = RingReader(applicationContext, address, "job") { reading, error ->
             reader = null
             Background.io.execute {
                 try {
@@ -262,9 +262,11 @@ class BatteryPollService : JobService() {
      */
     private fun savePoll(store: BatteryStore, snapshot: WidgetSnapshot?, widgetError: Exception?) {
         val prefs = PollScheduler.prefs(this)
-        val bucket = (getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager).appStandbyBucket
+        val bucket = try {
+            (getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager).appStandbyBucket
+        } catch (_: Exception) { null }
         // Bucket changes explain gaps in background history when Android reduces the job quota.
-        val bucketChanged = prefs.getInt(KEY_LAST_BUCKET, -1) != bucket
+        val changedBucket = bucket?.takeIf { it != prefs.getInt(KEY_LAST_BUCKET, -1) }
         val phone = PhoneBattery.read(this, "job")
         val contextChanges = ContextWatcher.prepare(this)
         val gaps = PollScheduler.gapLimits(this)
@@ -276,13 +278,13 @@ class BatteryPollService : JobService() {
         // back this run's battery readings.
         SamsungWidgetSource.withRecording(this, store, snapshot) { saveWidget ->
             store.writeTransaction {
-                if (bucketChanged) store.logProbe("job", "Standby bucket now $bucket")
+                changedBucket?.let { store.logProbe("job", "Standby bucket now $it") }
                 phone?.let(store::append)
                 saveWidget()
                 widgetError?.let { store.logProbe(SamsungWidgetSource.SOURCE, "Widget read failed: ${it.javaClass.simpleName}: ${it.message}") }
             }
         }
-        if (bucketChanged) prefs.edit().putInt(KEY_LAST_BUCKET, bucket).apply()
+        changedBucket?.let { prefs.edit().putInt(KEY_LAST_BUCKET, it).apply() }
         // Database-only analysis in a second batch: update journal, score/issue forecasts,
         // refresh capabilities daily. It sees the readings committed above.
         store.writeTransaction {

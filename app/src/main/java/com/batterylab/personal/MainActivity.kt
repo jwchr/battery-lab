@@ -916,7 +916,7 @@ class MainActivity : StyledActivity() {
         if (address == null) { toast("Choose your paired Ring first"); failed(); return }
         if (reader != null) { toast("A Ring reading is already in progress"); failed(); return }
         toast("Requesting Ring battery percentage…")
-        reader = RingReader(applicationContext, address) { reading, error ->
+        reader = RingReader(applicationContext, address, "manual") { reading, error ->
             reader = null
             // Leaving the screen cancels the read: keep a reading if one arrived, but don't toast,
             // log "Cancelled" as a Bluetooth failure, or render a destroyed page.

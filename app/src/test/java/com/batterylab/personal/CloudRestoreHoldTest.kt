@@ -7,6 +7,13 @@ import org.junit.Test
 
 /** A restore that gave up must not let a shorter local export overwrite the cloud copy. */
 class CloudRestoreHoldTest {
+    @Test fun bestEffortSwallowsAFailureAndLetsLaterWorkRun() {
+        bestEffort { throw AssertionError("Synthetic write failure") }
+        var logged = false
+        bestEffort { logged = true }
+        assertTrue(logged)
+    }
+
     @Test fun shorterLocalHistoryKeepsTheHeldRestore() {
         assertFalse(CloudBackupAgent.replacesHeld(heldRows = 50_000, freshRows = 12))
     }

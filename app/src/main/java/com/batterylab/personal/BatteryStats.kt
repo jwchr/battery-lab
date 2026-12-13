@@ -10,7 +10,7 @@ import kotlin.math.max
 data class ChargeSession(val startMs: Long, val endMs: Long, val fromPct: Int, val toPct: Int, val observed: Boolean = true,
     /** False when the charge was already under way at its first reading, so [fromPct] isn't the plug-in level. */
     val plugInKnown: Boolean = true,
-    /** False when no unplugged reading closed it: still charging at the last reading, or readings stopped mid-charge. */
+    /** False when no nearby unplugged reading closed it, including charges interrupted by a gap. */
     val ended: Boolean = true) {
     val gained: Int get() = toPct - fromPct
     val minutes: Double get() = (endMs - startMs) / 60_000.0
@@ -22,7 +22,6 @@ data class ChargeSession(val startMs: Long, val endMs: Long, val fromPct: Int, v
 data class DeviceStats(
     val readings: Int,
     val firstMs: Long?,
-    val lastMs: Long?,
     /** Sum of every observed percentage-point drop: 100 = one full battery's worth. */
     val percentUsed: Int,
     val charges: List<ChargeSession>,
@@ -160,7 +159,11 @@ object BatteryStats {
                 }
                 // ">" not ">=": time parked at the peak afterwards isn't charging speed.
                 else if (isCharging) { if (cur.percent > (chargePeak?.percent ?: -1)) chargePeak = cur }
-                else if (prevCharging) closeCharge()
+                else if (prevCharging) {
+                    val endKnown = dt <= gaps.stepMs
+                    if (endKnown && cur.percent > (chargePeak?.percent ?: -1)) chargePeak = cur
+                    closeCharge(ended = endKnown)
+                }
                 else if (cur.percent > prev.percent + 2) charges += ChargeSession(prev.timeMs, cur.timeMs, prev.percent, cur.percent, observed = false)
                 // Longest unbroken time on battery: ends at a charge, a jump up, or a gap.
                 val breaks = isCharging || cur.percent > prev.percent + 2 || dt > gaps.stretchMs
@@ -180,7 +183,7 @@ object BatteryStats {
         }
         closeCharge(ended = false)   // still charging at the last reading
         val lowest = r.minByOrNull { it.percent }?.let { it.percent to it.timeMs }
-        return DeviceStats(r.size, r.firstOrNull()?.timeMs, r.lastOrNull()?.timeMs, used, charges, lowest,
+        return DeviceStats(r.size, r.firstOrNull()?.timeMs, used, charges, lowest,
             below20, at100, charging, onBattery,
             (0 until 24).map { if (hourWeight[it] >= 0.5) hourSum[it] / hourWeight[it] else null }, longest, high)
     }

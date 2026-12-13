@@ -47,7 +47,7 @@ internal object StatsPrecomputer {
     }
     data class Drain(val recent: List<Reading>, val d: DrainBreakdown, val labels: Map<String, String>,
                      val candidates: List<String>, val hidden: Int?)
-    data class Audit(val report: HonestyAudit, val phoneCount: Int, val widgetCount: Int, val watchTimes: List<Long>)
+    data class Audit(val report: HonestyAudit, val phoneCount: Int, val widgetCount: Int)
     data class ChargeBand(val name: String, val count: Int, val medians: Map<Pair<Int, Int>, Double>)
     data class Charging(val count: Int, val bands: List<ChargeBand>, val longest: Double, val topUp: Double?)
     data class ChargeTiming(val times: List<DeviceChargeTimes?>, val count: Int)
@@ -118,12 +118,14 @@ internal object StatsPrecomputer {
         val day = 86_400_000L
         val hourOf = { ms: Long -> hourOf(ms, zone) }
         val isWeekend = { ms: Long -> isWeekend(ms, zone) }
-        val health = SectionResult.capture { Health(HonestyAuditor.estimatePhoneCapacity(phone, gaps), CapacityProxy.summarize(phone, now, zone)) }
+        val health = SectionResult.capture { Health(HonestyAuditor.estimatePhoneCapacity(phone, gaps), CapacityProxy.summarize(phone, now, zone, gaps)) }
         val stats = SectionResult.capture { data.map { BatteryStats.device(it, hourOf, gaps) } }
         val stretches = SectionResult.capture { data.map { BatteryMath.dischargeStretches(it.map(BatteryPoint::of), gaps = gaps) } }
-        val charges = SectionResult.capture { data.map { ChargeCurves.observedCharges(it, gaps) } }
+        val chargeRuns = SectionResult.capture { data.map { ChargeCurves.chargeRuns(it, gaps) } }
+        val charges = SectionResult.capture { chargeRuns.get().map { ChargeCurves.observedChargesFromRuns(it) } }
         val idle = SectionResult.capture { raw.usage.get().let { usage ->
-            IdleAnalysis.stretches(phone, usage?.screenOn, gaps = gaps, screenCoverageStartMs = usage?.coverageStartMs)
+            val coveredUsage = usage?.takeIf { it.coverageStartMs != null }
+            IdleAnalysis.stretches(phone, coveredUsage?.screenOn, gaps = gaps, screenCoverageStartMs = coveredUsage?.coverageStartMs)
         } }
         val drain = SectionResult.capture { raw.usage.get()?.let { u ->
             val recent = u.coverageStartMs?.let { start -> phone.filter { it.timeMs >= start } }.orEmpty()
@@ -135,10 +137,10 @@ internal object StatsPrecomputer {
         val audit = SectionResult.capture {
             val widget = raw.phoneWidget.get()
             val watch = (data[1] + raw.watchCompanion.get()).sortedBy { it.timeMs }
-            Audit(HonestyAuditor.audit(phone, widget, watch, data[2], health.get().headlineMah, gaps), phone.size, widget.size, watch.map { it.timeMs })
+            Audit(HonestyAuditor.audit(phone, widget, watch, data[2], health.get().headlineMah, gaps), phone.size, widget.size)
         }
         val chargeTimes = SectionResult.capture {
-            val times = data.map { ChargeTimes.analyze(it, gaps) }
+            val times = chargeRuns.get().map { ChargeTimes.analyzeRuns(it) }
             ChargeTiming(times, times.filterNotNull().sumOf { it.charges })
         }
         val charging = SectionResult.capture {

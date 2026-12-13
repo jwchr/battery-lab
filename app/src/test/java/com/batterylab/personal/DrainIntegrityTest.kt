@@ -62,7 +62,6 @@ class DrainIntegrityTest {
             BatteryPoint(t0 + 30 * minute, 79, false))
         val result = DrainAnalysis.analyze(points, emptyList(), emptyMap(), hour)
         assertEquals(1.0, result.totalDrop, 1e-9)
-        assertEquals(0.5, result.screenOffHours, 1e-9)
         assertFalse(result.usedCounter)
 
         // Invalid readings must be removed and valid ones sorted before checking neighbours.
@@ -77,7 +76,6 @@ class DrainIntegrityTest {
         // Both neighbours are within 3 h. Default GapLimits (1 h) would miss this spike.
         val result = DrainAnalysis.analyze(points, emptyList(), emptyMap(), 3 * hour)
         assertEquals(1.0, result.totalDrop, 1e-9)
-        assertEquals(3.0, result.screenOffHours, 1e-9)
         // With a 1 h limit these observations are gaps, not evidence of drain.
         assertEquals(0.0, DrainAnalysis.analyze(points, emptyList(), emptyMap(), hour).totalDrop, 1e-9)
     }

@@ -54,7 +54,7 @@ class StatsReviewFixesTest {
 
     @Test fun topUpWalksTheSlowerBandsInsteadOfStretchingTheFastOne() {
         val charge = ObservedCharge(t, t + 70 * m, 20, 100,
-            listOf(BandTiming(20, 50, 10.0, null), BandTiming(50, 80, 20.0, null), BandTiming(80, 100, 40.0, null)), null, null, null)
+            listOf(BandTiming(20, 50, 10.0), BandTiming(50, 80, 20.0), BandTiming(80, 100, 40.0)), null)
         assertEquals(30.0 + 30.0 * 5 / 20, ChargeCurves.topUpPercent(listOf(charge), 15.0)!!, 1e-9)
         assertEquals(80.0, ChargeCurves.topUpPercent(listOf(charge), 500.0)!!, 1e-9)
     }

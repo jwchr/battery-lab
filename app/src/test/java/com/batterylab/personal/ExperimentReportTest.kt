@@ -20,7 +20,7 @@ class ExperimentReportTest {
     ) = ExperimentResult(
         Experiment(startHour, "test", mode, startHour * hour, startPct,
             if (finished) (startHour + hours) * hour else null, if (finished) startPct - 4 else null),
-        rate, null, 0, quarantine,
+        rate, null, quarantine,
     )
 
     @Test fun armSummarizesAcceptedRatesAndFinishedSetAsideRuns() {
@@ -71,6 +71,24 @@ class ExperimentReportTest {
     @Test fun missingMedianTextShowsZeroRuns() {
         val arm = armDetail(listOf(run(0)), "baseline").copy(medianRate = null)
         assertEquals("Baseline: 0 runs, from Samsung's widget.", armDetailText(arm))
+    }
+
+    @Test fun finishedBaselineTooShortForARateCountsAsSetAside() {
+        val end = 10 * 60_000L
+        val readings = listOf(Reading("ring", 0, 80, false, "manual_widget"),
+            Reading("ring", end, 79, false, "manual_widget"))
+        val result = ExperimentStats.result(Experiment(1, "ring", "baseline", 0, 80, end, 79), readings)
+        val arm = armDetail(listOf(result), "baseline")
+
+        assertEquals(1, arm.setAside)
+        assertEquals(0, arm.runs)
+        assertEquals("Too short to measure", result.quarantine)
+    }
+
+    @Test fun singleCountedRunUsesSingularText() {
+        val arm = armDetail(listOf(run(0)), "baseline")
+        assertEquals("Baseline: 1 run, median 1.00 pp/hour (1.00 to 1.00), " +
+            "about 2.00 h each, from Samsung's widget.", armDetailText(arm))
     }
 
     @Test fun countedArmTextIncludesRatesDurationAndSetAsideCount() {

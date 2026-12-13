@@ -38,7 +38,7 @@ object CapacityProxy {
         val lowPct = if (estimate.fromFullReading) estimate.otherLowPct else estimate.lowPct
         val highPct = if (estimate.fromFullReading) estimate.otherHighPct else estimate.highPct
         if (estimate.fromFullReading) {
-            append("From the latest 100% reading")
+            append("From the highest counter in the latest 100% stretch")
             if (samples > 0) append("; $samples other reading${if (samples == 1) "" else "s"}")
         } else append("From ${estimate.samples} readings")
         if (!estimate.fromFullReading || samples > 0) {
@@ -49,13 +49,13 @@ object CapacityProxy {
         estimate.spreadMah?.let { append(" Spread ±${formatMah(it / 2)} mAh.") }
     }
 
-    fun summarize(readings: List<Reading>, nowMs: Long, zone: ZoneId = ZoneId.systemDefault()): CapacityProxySummary {
+    fun summarize(readings: List<Reading>, nowMs: Long, zone: ZoneId = ZoneId.systemDefault(),
+                  gaps: GapLimits = GapLimits()): CapacityProxySummary {
         val windowMs = 30 * 86_400_000L
         val startMs = nowMs - windowMs
         val midpointMs = startMs + windowMs / 2
         val recent = readings.filter { it.device == "phone" && it.timeMs in startMs..nowMs }
-        // Preserve the headline's full-reading preference, including a full reading while charging.
-        val full = recent.filter { it.percent == 100 && (it.remainingUah ?: 0) > 0 }.maxByOrNull { it.timeMs }
+        val full = latestFullPeak(recent, gaps)
         val used = recent.mapNotNull { r ->
             BatteryMath.impliedCapacityMah(r.percent, r.remainingUah, r.charging)?.let { r to it }
         }
@@ -95,6 +95,19 @@ object CapacityProxy {
             earlyMah = earlyMah,
             lateMah = lateMah,
         )
+    }
+
+    /** The latest uninterrupted 100% stretch can include readings while charging. */
+    private fun latestFullPeak(readings: List<Reading>, gaps: GapLimits): Reading? {
+        val sorted = readings.sortedBy { it.timeMs }
+        val lastFull = sorted.indexOfLast { it.percent == 100 }
+        var peak: Reading? = null
+        for (i in lastFull downTo 0) {
+            val reading = sorted[i]
+            if (reading.percent != 100 || (i < lastFull && sorted[i + 1].timeMs - reading.timeMs > gaps.stepMs)) break
+            if ((reading.remainingUah ?: 0) > (peak?.remainingUah ?: 0)) peak = reading
+        }
+        return peak
     }
 
     /** Each half needs readings on this many different days before a trend is named. */

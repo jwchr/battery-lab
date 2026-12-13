@@ -10,7 +10,7 @@ Test hardware: Galaxy S26 Ultra (Android 17 / SDK 37, One UI 9.0), Galaxy Watch8
 | 2 | Android `BatteryManager` for the phone itself | None | Existing, unchanged |
 | 3 | Manual entry from Samsung's widget | None | Existing, unchanged |
 | 4 | Direct Ring BLE battery request (SamsungOpenRing RFC-SGR-001) | Wakes the Ring once per request | Existing `RingReader`, **off by default**; fallback and the "monitoring" arm of A/B tests only |
-| 5 | Wear OS companion over the Data Layer | Watch app runs about every 30 min | Existing; compiles again (the `val` reassignment in `WatchActivity` is fixed) |
+| 5 | Wear OS companion over the Data Layer | Watch app runs about every 2 hours | Existing; a cross-check on the widget |
 
 The background job (`BatteryPollService`, about every 15 minutes, opportunistic) records the
 phone battery, then reads the hosted widget offscreen. It only does a Ring BLE request if the
@@ -147,4 +147,4 @@ A sensible fallback cadence is decided from that data, not assumed.
   `bin_<stream>.dat` is kept byte for byte. Statistics are computed from the obs rows when the
   result card is shown and are never stored as observations.
 - Nothing runs outside a session: no service, receiver, scan, GATT client, job or timer. The battery database
-  gets only two `probe_events` lines per session, and its schema stays at version 7.
+  gets only two `probe_events` lines per session; RF Lab adds nothing to its schema.

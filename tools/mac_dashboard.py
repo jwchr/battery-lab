@@ -65,6 +65,12 @@ def q(db, sql, args=()):
         return []
 
 
+def kept(db, table, mark):
+    """WHERE clause that hides rows the user removed (schema v8 marks them, it does not delete them)."""
+    has = any(row[1] == mark for row in q(db, f"PRAGMA table_info({table})"))
+    return f"WHERE {mark} IS NULL" if has else ""
+
+
 def table(headers, rows):
     head = "".join(f"<th>{html.escape(str(h))}</th>" for h in headers)
     body = "".join("<tr>" + "".join(f"<td>{html.escape('' if c is None else str(c))}</td>" for c in r) + "</tr>"
@@ -118,7 +124,7 @@ def page():
 
         parts.append("<h2>Journal</h2>" + table(["when", "category", "title"],
             [(time.strftime("%a %d %b %H:%M", time.localtime(t / 1000)), c, ti)
-             for t, c, ti in q(db, "SELECT time_ms, category, title FROM context_journal ORDER BY time_ms DESC LIMIT 30")]))
+             for t, c, ti in q(db, f"SELECT time_ms, category, title FROM context_journal {kept(db, 'context_journal', 'deleted_ms')} ORDER BY time_ms DESC LIMIT 30")]))
 
         parts.append("<h2>Capabilities</h2>" + table(["device", "field", "status", "units", "step"],
             q(db, "SELECT device_kind, field_key, status, units, observed_min_step FROM capability_probes ORDER BY device_kind, field_key")))
@@ -126,7 +132,7 @@ def page():
         parts.append("<h2>Experiments</h2>" + table(["mode", "start", "start %", "end %", "hours"],
             [(m, time.strftime("%a %d %b %H:%M", time.localtime(s / 1000)), sp, ep,
               None if e is None else round((e - s) / 3600_000, 1))
-             for m, s, sp, e, ep in q(db, "SELECT mode, start_ms, start_pct, end_ms, end_pct FROM experiments ORDER BY start_ms DESC LIMIT 20")]))
+             for m, s, sp, e, ep in q(db, f"SELECT mode, start_ms, start_pct, end_ms, end_pct FROM experiments {kept(db, 'experiments', 'abandoned_ms')} ORDER BY start_ms DESC LIMIT 20")]))
 
     if not FIXED_DB:
         battery = [l.strip() for l in adb("shell", "dumpsys", "battery").splitlines() if BATTERY_KEYS.match(l)]

@@ -1,10 +1,7 @@
 # yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
-# Save CodeRabbit reviews (Jeff, Nov 18, 2026): all apps share one hourly review allowance.
-# Drafts get no automatic review. Marking a draft ready does NOT start one:
-# when the PR is ready, comment "@coderabbitai review" once.
-# No automatic re-review on every push: after fixes, comment "@coderabbitai review" once.
-# Automatic reviews are off (Jeff, Dec 3, 2026, relayed by the Control Center; reason: free review quota ran out): comment "@coderabbitai review" once per PR, after the final push.
-# Only PRs into the default branch (main) are auto-reviewed; that is all this repo uses.
+# Automatic reviews are off (Jeff, Dec 3, 2026, relayed by the Control Center; reason: all apps
+# share one review allowance and it ran out). Comment "@coderabbitai review" once per PR,
+# after tests pass and the final push.
 reviews:
   auto_review:
     enabled: false

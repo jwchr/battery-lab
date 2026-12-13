@@ -7,9 +7,31 @@ import java.util.TimeZone
 internal const val HISTORY_LOAD_ADVICE =
     "If this keeps happening, don't uninstall the app (that erases the history). Updating to the newest version usually fixes it."
 
+internal const val SETTINGS_SCREEN_UNAVAILABLE = "This phone doesn't have that settings screen."
+internal const val SHARE_UNAVAILABLE = "No app on this phone can share that."
+internal const val FILE_PICKER_UNAVAILABLE = "No file picker app is available on this phone."
+
+internal fun historyLoadMessage(exceptionName: String): String = when (exceptionName) {
+    "SQLiteDatabaseCorruptException", "SQLiteDiskIOException", "SQLiteFullException" ->
+        "Battery Lab couldn't open its saved history. Your phone may be low on storage. Free some space, then reopen the app."
+    else -> "Couldn't read the stored history. Try again in a moment."
+}
+
+internal fun experimentStatusText(result: ExperimentResult): String {
+    val reason = result.quarantine?.takeUnless { it == "Still running" }
+    return when {
+        reason != null -> "(set aside: $reason)"
+        result.experiment.abandonedMs != null -> "(set aside)"
+        result.quarantine == "Still running" -> "(still running)"
+        result.rate != null -> String.format(Locale.US, "(%.2f pp/hour)", result.rate)
+        else -> ""
+    }
+}
+
 internal data class BackupCardText(val title: String, val tag: String?, val text: String)
 
-internal fun backupCardText(backupOn: Boolean, failCount: Int, lastSavedText: String?, singleFile: Boolean): BackupCardText {
+internal fun backupCardText(backupOn: Boolean, failCount: Int, lastSavedText: String?, singleFile: Boolean,
+                            lastSavedMs: Long?, nowMs: Long): BackupCardText {
     if (!backupOn) return BackupCardText("Keep a copy in Google Drive.", null,
         "Pick a folder in Google Drive once; Battery Lab saves your full history there about twice a day " +
             "and keeps the last ${DriveBackup.KEEP} copies. Your history otherwise lives only on this phone.")
@@ -17,6 +39,9 @@ internal fun backupCardText(backupOn: Boolean, failCount: Int, lastSavedText: St
     if (failCount > 0) return BackupCardText("The last backup didn't save.", "Check",
         "Tap Back up now to try again. If it fails again, the Drive folder may be gone: " +
             "tap Stop backing up, then choose the folder again." + (lastSaved?.let { " $it" } ?: ""))
+    if (lastSavedMs != null && nowMs - lastSavedMs > 48 * 3_600_000L)
+        return BackupCardText("Your backup is overdue.", "Check",
+            "Tap Back up now to save a fresh copy." + (lastSaved?.let { " $it" } ?: ""))
     val status = lastSaved?.let { "$it Updated about twice a day with your full history (zipped CSV)." }
         ?: "Waiting for the first save."
     val retention = if (singleFile) "Each save replaces the one file; a folder keeps " +
@@ -35,6 +60,6 @@ internal fun readingSourceLabel(source: String?): String = when (source) {
 }
 
 internal fun batteryLifeStartLabel(startMs: Long, nowMs: Long, locale: Locale, zone: TimeZone): String {
-    val pattern = if (nowMs - startMs < 6 * 86_400_000L) "EEE h:mma" else "MMM d"
+    val pattern = if (nowMs - startMs < 6 * 86_400_000L) "EEE ha" else "MMM d"
     return SimpleDateFormat(pattern, locale).apply { timeZone = zone }.format(startMs).uppercase(locale)
 }

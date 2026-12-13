@@ -56,6 +56,15 @@ class Audit2PerfTest {
         assertFalse(cache.contains("store.since("))
     }
 
+    @Test fun explicitRefreshReloadsEvenWhenTheCacheKeyIsUnchanged() {
+        val cache = StatsCache<Int, Any>()
+        val before = cache.get(1) { Any() }
+        cache.clear()
+        val after = cache.get(1) { Any() }
+        assertNotSame(before, after)
+        assertSame(after, cache.get(1) { error("Did not cache the refreshed result") })
+    }
+
     @Test fun transactionMarksSuccessOnlyAfterTheBlockAndAlwaysEnds() {
         // The local Android stubs cannot open SQLite. Native nested transactions roll back
         // unless every level calls setTransactionSuccessful before ending.

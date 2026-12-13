@@ -123,28 +123,6 @@
     </issue>
 
     <issue
-        id="GradleDependency"
-        message="A newer version of com.google.android.gms:play-services-wearable than 19.0.0 is available: 20.0.1"
-        errorLine1="    implementation(&quot;com.google.android.gms:play-services-wearable:19.0.0&quot;)"
-        errorLine2="                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="build.gradle.kts"
-            line="33"
-            column="20"/>
-    </issue>
-
-    <issue
-        id="DrawAllocation"
-        message="Avoid object allocations during draw/layout operations (preallocate and reuse instead)"
-        errorLine1="            val path = Path()"
-        errorLine2="                       ~~~~~~">
-        <location
-            file="src/main/java/com/batterylab/personal/MainActivity.kt"
-            line="1164"
-            column="24"/>
-    </issue>
-
-    <issue
         id="DrawAllocation"
         message="Avoid object allocations during draw/layout operations (preallocate and reuse instead)"
         errorLine1="        val path = Path()"

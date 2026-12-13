@@ -129,13 +129,17 @@ class CloudBackupAgent : BackupAgent() {
             // Only a failure counts as a try: a process killed mid-import keeps its committed
             // progress and simply carries on next time.
             try {
-                val (readings, experiments) = BackupStreams.readGzip(file.inputStream(), store::importCsv)
+                val result = BackupStreams.readGzip(file.inputStream(), store::importCsv)
+                val (readings, experiments) = result
                 marker.delete()
                 PollScheduler.afterImport(context, store)
-                store.logProbe("backup", "Cloud restore imported $readings readings, $experiments experiments")
+                val skipped = result.skippedByReason.entries.joinToString { (reason, count) -> "$count ${reason.description}" }
+                val summary = "Cloud restore imported $readings readings, $experiments experiments"
+                store.logProbe("backup", if (skipped.isEmpty()) summary else "$summary. Skipped ${result.skippedRows} rows ($skipped).")
             } catch (e: Throwable) {
                 bestEffort { marker.writeText((tries + 1).toString()) }
-                bestEffort { store.logProbe("backup", "Cloud restore failed: ${e.javaClass.simpleName}") }
+                val detail = if (e is BackupLimitException) e.message else e.javaClass.simpleName
+                bestEffort { store.logProbe("backup", "Cloud restore failed: $detail") }
             }
         }
     }

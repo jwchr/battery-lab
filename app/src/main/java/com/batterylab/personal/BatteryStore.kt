@@ -772,14 +772,21 @@ class BatteryStore private constructor(context: Context) :
      * Reads an export made by [exportCsv] (any version, columns matched by name) and inserts the
      * readings, experiments, journal entries and forecasts that aren't already here. A newer
      * backup can finish a running test or carry a removal forward onto an existing row.
-     * Returns (readings added, experiments added or completed).
+     * Returns readings added, experiments added or completed, and counts of skipped rows by reason.
      */
-    fun importCsv(input: Reader): Pair<Int, Int> = importCsv(input) {}
+    fun importCsv(input: Reader): CsvImportResult = importCsv(input) {}
 
     /** [afterChunkCommit] runs between chunks, when no restore transaction is open; tests use it. */
-    internal fun importCsv(input: Reader, afterChunkCommit: () -> Unit): Pair<Int, Int> {
-        val lines = input.buffered()
-        val first = CsvCodec.readRecord(lines) ?: return 0 to 0
+    internal fun importCsv(input: Reader, afterChunkCommit: () -> Unit): CsvImportResult {
+        val rows = CsvImportReader(input)
+        val now = System.currentTimeMillis()
+        var committed = 0
+        fun readRecord(header: Boolean = false): String? = try {
+            rows.readRecord(header)
+        } catch (e: BackupLimitException) {
+            throw BackupLimitException("${e.message} This restore imported $committed rows before it stopped.", e)
+        }
+        val first = readRecord(header = true) ?: return CsvImportResult(0, 0, emptyMap())
         when (RangeExport.classify(first)) {
             RangeExport.FirstRecord.ANALYSIS -> throw IllegalArgumentException(RangeExport.RESTORE_ERROR)
             RangeExport.FirstRecord.INVALID -> throw IllegalArgumentException("Not a Battery Lab export")
@@ -792,7 +799,11 @@ class BatteryStore private constructor(context: Context) :
         val existingExp = HashMap<String, Experiment>()
         val existingJournal = HashMap<String, JournalEntry>()
         val existingForecasts = forecasts().mapTo(HashSet(), ContextRows::forecastKey)
-        var added = 0; var addedExp = 0; var skippedRunning = 0; var skippedDamaged = 0
+        var added = 0; var addedExp = 0; var otherApplied = 0; var skippedDamaged = 0
+        val skipped = mutableMapOf<CsvImportSkip, Int>()
+        fun skip(reason: CsvImportSkip, count: Int = 1) {
+            if (count > 0) skipped[reason] = (skipped[reason] ?: 0) + count
+        }
         // New running tests are added after the import, under the test lock (see below).
         val running = LinkedHashMap<String, ContentValues>()
         val parseTime = CsvCodec.utcParser()
@@ -822,27 +833,36 @@ class BatteryStore private constructor(context: Context) :
             refreshReadings()
             refreshExperimentAndJournalKeys()
             while (true) {
-                val line = CsvCodec.readRecord(lines) ?: break
-                if (line.isBlank()) continue
+                val line = readRecord() ?: break
+                if (line.isBlank()) { skip(CsvImportSkip.BLANK); continue }
                 val f = CsvCodec.parseLine(line)
                 fun get(name: String): String? = col[name]?.let { f.getOrNull(it) }?.takeIf { it.isNotEmpty() }
+                val kind = get("kind")
                 if (!CsvCodec.hasAllFields(f, head.size)) {
-                    if (get("kind") == "experiment") skippedDamaged++
+                    if (kind == "experiment") skippedDamaged++
+                    skip(CsvImportSkip.DAMAGED)
                     continue
                 }
-                val time = get("timestamp_utc")?.let(parseTime) ?: continue
+                val time = get("timestamp_utc")?.let(parseTime)
+                if (time == null) { skip(CsvImportSkip.DAMAGED); continue }
+                val timestampSkip = csvImportTimestampSkip(time, now)
+                if (timestampSkip != null) { skip(timestampSkip); continue }
                 // Old exports may carry "ring:<address>"; v2 folded those into one Ring history.
-                val device = get("device")?.let { if (it.startsWith("ring:")) RING_ID else it } ?: continue
-                when (get("kind")) {
+                val device = get("device")?.let { if (it.startsWith("ring:")) RING_ID else it }
+                if (device == null) { skip(CsvImportSkip.DAMAGED); continue }
+                when (kind) {
                     "journal" -> {
-                        val e = ContextRows.journal(::get, parseTime)?.copy(device = device) ?: continue
+                        val e = ContextRows.journal(::get, parseTime)?.copy(device = device)
+                        if (e == null) { skip(CsvImportSkip.DAMAGED); continue }
                         val key = ContextRows.journalKey(e)
                         val known = existingJournal[key]
                         if (known != null) {
-                            ContextRows.markToApply(known.deletedMs, e.deletedMs)?.let { mark ->
+                            val mark = ContextRows.markToApply(known.deletedMs, e.deletedMs)
+                            if (mark != null) {
                                 markJournalDeleted(db, known.id, mark)
                                 existingJournal[key] = known.copy(deletedMs = mark)
-                            }
+                                otherApplied++
+                            } else skip(CsvImportSkip.EXISTING)
                             continue
                         }
                         val id = db.insertOrThrow("context_journal", null, ContentValues().apply {
@@ -852,11 +872,13 @@ class BatteryStore private constructor(context: Context) :
                             e.deletedMs?.let { put("deleted_ms", it) }
                         })
                         existingJournal[key] = e.copy(id = id)
+                        otherApplied++
                         continue
                     }
                     "forecast" -> {
-                        val f = ContextRows.forecast(::get, parseTime)?.copy(device = device) ?: continue
-                        if (!existingForecasts.add(ContextRows.forecastKey(f))) continue
+                        val f = ContextRows.forecast(::get, parseTime)?.copy(device = device)
+                        if (f == null) { skip(CsvImportSkip.DAMAGED); continue }
+                        if (!existingForecasts.add(ContextRows.forecastKey(f))) { skip(CsvImportSkip.EXISTING); continue }
                         db.insertOrThrow("forecasts", null, ContentValues().apply {
                             put("device", f.device); put("issued_ms", f.issuedMs); put("start_pct", f.startPct)
                             put("lab_rate_pp_per_hr", f.labRatePerHour); put("lab_hours_to_empty", f.labHoursToEmpty)
@@ -868,14 +890,19 @@ class BatteryStore private constructor(context: Context) :
                             f.actual8h?.let { put("actual_8h_pct", it) }
                             put("status", f.status)
                         })
+                        otherApplied++
                         continue
                     }
+                    "reading", "experiment" -> Unit
+                    else -> { skip(CsvImportSkip.UNKNOWN_KIND); continue }
                 }
-                val pct = get("percentage")?.toIntOrNull()?.takeIf { it in 0..100 } ?: continue
-                when (get("kind")) {
+                val pct = get("percentage")?.toIntOrNull()?.takeIf { it in 0..100 }
+                if (pct == null) { skip(CsvImportSkip.DAMAGED); continue }
+                when (kind) {
                     "reading" -> {
-                        val source = get("mode_or_source") ?: continue
-                        if (!existing.add(device, source, time)) continue
+                        val source = get("mode_or_source")
+                        if (source == null) { skip(CsvImportSkip.DAMAGED); continue }
+                        if (!existing.add(device, source, time)) { skip(CsvImportSkip.EXISTING); continue }
                         val v = ContentValues().apply {
                             put("device", device); put("time_ms", time); put("percent", pct); put("source", source)
                             get("charging")?.let { put("charging", if (it == "true") 1 else 0) }
@@ -896,39 +923,54 @@ class BatteryStore private constructor(context: Context) :
                             db.beginTransaction()
                             refreshReadings()
                             refreshExperimentAndJournalKeys()
+                            committed = added + addedExp + otherApplied
                         }
                     }
                     "experiment" -> {
-                        val mode = get("mode_or_source")?.takeIf(ExperimentEndpoint::knownMode) ?: continue
+                        val mode = get("mode_or_source")?.takeIf(ExperimentEndpoint::knownMode)
+                        if (mode == null) { skip(CsvImportSkip.DAMAGED); continue }
                         val endRaw = get("end_timestamp_utc")
                         val pctRaw = get("end_percentage")
                         val endMs = endRaw?.let(parseTime)
                         val endPct = pctRaw?.toIntOrNull()?.takeIf { it in 0..100 }
                         val key = ExperimentEndpoint.importKey(device, mode, time)
-                        val abandonedMs = if (endMs == null) get("abandoned_utc")?.let { parseTime(it) ?: continue } else null
+                        val abandonedRaw = if (endMs == null) get("abandoned_utc") else null
+                        val abandonedMs = abandonedRaw?.let(parseTime)
+                        if (abandonedRaw != null && abandonedMs == null) { skip(CsvImportSkip.DAMAGED); continue }
                         val known = existingExp[key]
                         if (known != null) {
                             // A later backup can finish a test that was restored while still running.
                             val mark = ExperimentEndpoint.abandonmentToApply(known, abandonedMs)
                             if (mark != null && markExperimentAbandoned(db, known.id, mark)) {
                                 existingExp[key] = known.copy(abandonedMs = mark)
+                                otherApplied++
+                                continue
                             } else if (known.abandonedMs == null && ExperimentEndpoint.importCompletes(known.endMs, time, endMs, endPct)) {
                                 val changed = db.update("experiments", ContentValues().apply { put("end_ms", endMs); put("end_pct", endPct) },
                                     "id=? AND end_ms IS NULL AND abandoned_ms IS NULL", arrayOf(known.id.toString()))
                                 if (changed > 0) {
                                     existingExp[key] = known.copy(endMs = endMs, endPct = endPct); addedExp++
+                                    continue
                                 }
                             }
+                            skip(CsvImportSkip.EXISTING)
                             continue
                         }
-                        if (!ExperimentEndpoint.importEndValid(time, endMs, endPct, endRaw != null, pctRaw != null)) { skippedDamaged++; continue }
+                        if (!ExperimentEndpoint.importEndValid(time, endMs, endPct, endRaw != null, pctRaw != null)) {
+                            skippedDamaged++
+                            skip(CsvImportSkip.DAMAGED)
+                            continue
+                        }
                         val values = ContentValues().apply {
                             put("device", device); put("mode", mode); put("start_ms", time); put("start_pct", pct)
                             endMs?.let { put("end_ms", it) }
                             endPct?.let { put("end_pct", it) }
                             abandonedMs?.let { put("abandoned_ms", it) }
                         }
-                        if (endMs == null && abandonedMs == null) { running[key] = values; continue }
+                        if (endMs == null && abandonedMs == null) {
+                            if (running.put(key, values) != null) skip(CsvImportSkip.EXISTING)
+                            continue
+                        }
                         val id = db.insertOrThrow("experiments", null, values); addedExp++
                         existingExp[key] = Experiment(id, device, mode, time, pct, endMs, endPct, abandonedMs)
                     }
@@ -942,22 +984,26 @@ class BatteryStore private constructor(context: Context) :
         // A test started on this phone during the import must win over a running one from the file.
         // Taking the test lock outside the import's transaction keeps the same order as starting a
         // test (lock, then database), so the two can't wait on each other.
+        var skippedRunning = 0
         if (running.isNotEmpty()) synchronized(PollScheduler.experimentLock) {
             writeTransaction { db ->
                 val keys = queryExperiments(Int.MAX_VALUE, null).mapTo(HashSet(), ExperimentEndpoint::importKey)
-                for (values in ExperimentEndpoint.runningLeft(running, keys)) {
+                val pending = ExperimentEndpoint.runningLeft(running, keys)
+                skip(CsvImportSkip.EXISTING, running.size - pending.size)
+                for (values in pending) {
                     if (!ExperimentEndpoint.importAdds(null, activeExperiment() != null)) { skippedRunning++; continue }
                     db.insertOrThrow("experiments", null, values); addedExp++
                 }
             }
         }
+        skip(CsvImportSkip.RUNNING_TEST, skippedRunning)
         if (skippedRunning > 0) try {
             logProbe("experiment", "Restore skipped $skippedRunning running test(s): a test was already running here")
         } catch (_: Exception) {}
         if (skippedDamaged > 0) try {
             logProbe("experiment", "Restore skipped $skippedDamaged damaged test row(s)")
         } catch (_: Exception) {}
-        return added to addedExp
+        return CsvImportResult(added, addedExp, skipped.toMap())
     }
 
     /** Quoted CSV field; a leading = + - @ or control character is defused for spreadsheets. */
@@ -1023,6 +1069,94 @@ internal class ReadingImportDedupe {
     fun includeCommitted(id: Long, device: String, source: String, timeMs: Long) {
         add(device, source, timeMs)
         watermark = maxOf(watermark, id)
+    }
+}
+
+data class CsvImportResult(
+    val readings: Int,
+    val experiments: Int,
+    val skippedByReason: Map<CsvImportSkip, Int>
+) {
+    val skippedRows: Int get() = skippedByReason.values.sum()
+
+    /** What the Restore button shows: duplicates and blank lines are expected, so only the rest is listed. */
+    fun summary(): String {
+        val base = "Restored $readings readings and $experiments tests (duplicates skipped)"
+        val notable = skippedByReason.filterKeys { it != CsvImportSkip.EXISTING && it != CsvImportSkip.BLANK }
+        if (notable.isEmpty()) return base
+        return "$base. Skipped ${notable.values.sum()} rows: " +
+            notable.entries.joinToString { (reason, count) -> "$count ${reason.description}" } + "."
+    }
+}
+
+enum class CsvImportSkip(internal val description: String) {
+    TOO_FAR_IN_FUTURE("dated more than one day ahead"),
+    DAMAGED("damaged or incomplete"),
+    EXISTING("already present or superseded"),
+    RUNNING_TEST("a test was already running"),
+    UNKNOWN_KIND("unknown row type"),
+    BLANK("blank")
+}
+
+/** A row dated more than a day ahead would stay the "latest" reading until that date. */
+internal fun csvImportTimestampSkip(timeMs: Long, nowMs: Long): CsvImportSkip? =
+    if (timeMs > nowMs + 86_400_000L) CsvImportSkip.TOO_FAR_IN_FUTURE else null
+
+/** Bounds the header and each CSV record, including quoted values that span several lines. */
+internal class CsvImportReader(private val input: Reader, private val maxRows: Int = MAX_IMPORT_ROWS) {
+    private val buffer = CharArray(8192)
+    private var position = 0
+    private var length = 0
+    private var skipLf = false
+    private var rows = 0
+
+    fun readRecord(header: Boolean = false): String? {
+        var ch = nextChar()
+        if (ch == -1) return null
+        if (!header && ++rows > maxRows) throw BackupLimitException("The backup exceeds the limit of $maxRows rows.")
+        val record = StringBuilder()
+        var quoted = false
+        while (ch != -1) {
+            if (ch == '\n'.code) {
+                if (!quoted) break
+                ch = nextChar()
+                if (ch == -1) break
+                append(record, '\n')
+                continue
+            }
+            append(record, ch.toChar())
+            if (ch == '"'.code) quoted = !quoted
+            ch = nextChar()
+        }
+        return record.toString()
+    }
+
+    private fun append(record: StringBuilder, ch: Char) {
+        if (record.length == MAX_RECORD_CHARS) {
+            throw BackupLimitException("A CSV row exceeds the limit of $MAX_RECORD_CHARS characters.")
+        }
+        record.append(ch)
+    }
+
+    private fun nextChar(): Int {
+        var ch = readChar()
+        if (skipLf && ch == '\n'.code) ch = readChar()
+        skipLf = ch == '\r'.code
+        return if (skipLf) '\n'.code else ch
+    }
+
+    private fun readChar(): Int {
+        if (position == length) {
+            length = input.read(buffer)
+            position = 0
+        }
+        return if (length < 0) -1 else buffer[position++].code
+    }
+
+    companion object {
+        const val MAX_IMPORT_ROWS = 2_000_000
+        // CSV can double every quote in a journal title or its 2,000-character details field.
+        const val MAX_RECORD_CHARS = 8192
     }
 }
 

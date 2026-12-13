@@ -24,7 +24,8 @@ class HomeRfThreadingTest {
     @Test fun homeViewBuildingHasNoHistoryQueries() {
         assertEquals(emptyList<String>(), historyReads(home()))
         // These two queries deliberately run when tapped, to guard actions with live experiment state.
-        assertEquals(2, Regex("store\\.activeExperiment\\(").findAll(method(home(), "show")).count())
+        assertEquals(1, Regex("store\\.activeExperiment\\(").findAll(method(home(), "show")).count())
+        assertEquals(1, Regex("store\\.activeExperiment\\(").findAll(method(home(), "setRingMonitoring")).count())
     }
 
     @Test fun queryGuardDetectsAnAccidentalMainThreadRead() {

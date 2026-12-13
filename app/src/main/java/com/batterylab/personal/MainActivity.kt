@@ -19,17 +19,16 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.text.InputType
 import android.view.View
-import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.Toast
 import java.io.File
 import java.io.InputStream
 import kotlin.math.roundToInt
 import java.util.Locale
+import java.util.TimeZone
 
 /**
  * When a test start began waiting on its first reading, in [android.os.SystemClock.elapsedRealtime]
@@ -55,6 +54,8 @@ private fun pendingAfterRetiringExpired(context: android.content.Context): Boole
 
 /** The monitoring setting from before the pending start switched it off, for a start that takes over. */
 private var testStartingWasMonitoring = false
+private const val NEARBY_DEVICES_REQUIRED =
+    "Battery Lab needs Nearby devices permission to use your Ring. Allow it in Settings › Apps › Battery Lab › Permissions."
 
 private fun saveProbe(store: BatteryStore, source: String, message: String) {
     try { store.logProbe(source, message) } catch (e: Exception) {
@@ -64,6 +65,7 @@ private fun saveProbe(store: BatteryStore, source: String, message: String) {
 
 /** Finishes and closes the provider read before starting a restore from the cached copy. */
 internal fun <T> withLocalRestoreFile(cacheDir: File, open: () -> InputStream, restore: (File) -> T): T {
+    sweepCsvCopies(cacheDir, "battery-restore-")
     val copy = File.createTempFile("battery-restore-", ".csv", cacheDir)
     try {
         open().use { input -> copy.outputStream().use { input.copyTo(it) } }
@@ -80,8 +82,7 @@ internal fun <T> withLocalRestoreFile(cacheDir: File, open: () -> InputStream, r
 internal fun exportViaLocalFile(cacheDir: File, write: (File) -> Unit, open: () -> java.io.OutputStream,
                                 now: Long = System.currentTimeMillis()) {
     // A copy left by a killed export would otherwise sit in the cache until Android clears it.
-    cacheDir.listFiles { f -> f.name.startsWith("battery-export-") && now - f.lastModified() > 3_600_000L }
-        ?.forEach { it.delete() }
+    sweepCsvCopies(cacheDir, "battery-export-", now)
     val copy = File.createTempFile("battery-export-", ".csv", cacheDir)
     try {
         write(copy)
@@ -103,7 +104,8 @@ class MainActivity : StyledActivity() {
     private val RESTORE_CSV = 113
     private val CONFIGURE_WIDGET = 111
     private val PICK_BACKUP = 112
-    private val REQUEST_BLUETOOTH_PICK = 114
+    private enum class RingAction { CHOOSE, ENABLE_MONITORING, START_MONITORED_TEST }
+    private var pendingRingAction: RingAction? = null
     private var pendingWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
     private var widgetSnapshot: WidgetSnapshot? = null
 
@@ -111,16 +113,13 @@ class MainActivity : StyledActivity() {
         super.onCreate(savedInstanceState)
         store = BatteryStore.get(this)
         pendingWidgetId = savedInstanceState?.getInt("pendingWidgetId", pendingWidgetId) ?: pendingWidgetId
+        pendingRingAction = savedInstanceState?.getInt("pendingRingAction", -1)?.let { RingAction.entries.getOrNull(it) }
         if (savedInstanceState == null) PhoneBattery.read(this, "app")?.let(::appendReading)
         PollScheduler.schedule(this)
         val app = applicationContext
         Background.io.execute { CloudBackupAgent.importPending(app) }
 
         setUpPage()
-        if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
-            != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), REQUEST_BLUETOOTH)
-        }
         // No render here: onResume always follows and renders with a fresh widget read. Rendering
         // in both built the whole page twice on every open (~280 + ~115 ms on the main thread).
     }
@@ -136,6 +135,7 @@ class MainActivity : StyledActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putInt("pendingWidgetId", pendingWidgetId)
+        pendingRingAction?.let { outState.putInt("pendingRingAction", it.ordinal) }
     }
 
     /** Reads Samsung's widget (no radio use) and records labeled Ring/Watch slots. */
@@ -184,7 +184,7 @@ class MainActivity : StyledActivity() {
         val life: List<HomeHistory.Life>, val event: String?, val active: Experiment?,
         val results: List<ExperimentResult>, val interval: Int, val ringEnabled: Boolean,
         val widgetConnected: Boolean,
-        val backupOn: Boolean, val singleFile: Boolean, val lastBackupMs: Long?,
+        val backupOn: Boolean, val singleFile: Boolean, val lastBackupMs: Long?, val backupFailCount: Int,
         val androidEstimate: AndroidEstimate?, val widget: WidgetSnapshot?, val phone: Reading?,
         val slotLabels: Map<WidgetSlot, String?>
     )
@@ -234,6 +234,7 @@ class MainActivity : StyledActivity() {
             if (includeLab) store.lastProbeEvent(ringId) else null, if (includeLab) store.activeExperiment() else null,
             results, interval, PollScheduler.ringEnabled(app), SamsungWidgetSource.widgetId(app) != null,
             DriveBackup.isOn(app), DriveBackup.treeUri(app) == null && DriveBackup.uri(app) != null, DriveBackup.lastBackupMs(app),
+            DriveBackup.failCount(app),
             if (boards[0].fresh) AndroidEstimates.read(app) else null, widget,
             if (includeLab && widget != null && widget.slots.isNotEmpty()) PhoneBattery.read(app, "app") else null,
             widget?.slots?.associateWith { SamsungWidgetSource.labelFor(app, it.fingerprint) } ?: emptyMap())
@@ -257,6 +258,7 @@ class MainActivity : StyledActivity() {
                 if (loaded == null) {
                     body.removeAllViews()
                     body.addView(label("Couldn't read the stored history. Try again in a moment.", 13f, Palette.quiet))
+                    body.addView(label(HISTORY_LOAD_ADVICE, 13f, Palette.quiet))
                     // Clearing first brings back "Loading your history…" so the tap shows it worked.
                     body.button("Try again", primary = true) { body.removeAllViews(); render() }
                     return@onMain
@@ -334,32 +336,34 @@ class MainActivity : StyledActivity() {
 
         val backupOn = l.backupOn
         val singleFile = l.singleFile
+        val backup = backupCardText(backupOn, l.backupFailCount, l.lastBackupMs?.let { BatteryStore.format(it) }, singleFile)
         fun pickFolder() = startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_BACKUP)
-        section("Backup", if (backupOn) "Backing up to your Drive." else "Keep a copy in Google Drive.",
-            if (backupOn) (l.lastBackupMs?.let {
-                "Last saved ${BatteryStore.format(it)}. Updated about twice a day with your full history (zipped CSV)."
-            } ?: "Waiting for the first save.") + (if (singleFile) " Each save replaces the one file; a folder keeps " +
-                "the last ${DriveBackup.KEEP} copies, so a failed save can't erase the good one." else
-                " The newest ${DriveBackup.KEEP} copies are kept.")
-            else "Pick a folder in Google Drive once; Battery Lab saves your full history there about twice a day " +
-                "and keeps the last ${DriveBackup.KEEP} copies. Your history otherwise lives only on this phone.",
-            tag = if (backupOn) "On" else null).apply {
+        section("Backup", backup.title, backup.text, tag = backup.tag).apply {
             if (!backupOn) button("Choose a Drive folder", primary = true) { pickFolder() }
             else {
                 if (singleFile) button("Switch to a folder (keeps ${DriveBackup.KEEP} copies)") { pickFolder() }
-                button("Back up now") {
+                lateinit var backupButton: View
+                backupButton = button("Back up now") {
+                    backupButton.isEnabled = false
                     toast("Backing up\u2026")
                     val app = applicationContext
                     Background.io.execute {
-                        val ok = DriveBackup.maybeBackup(app, store, force = true)
+                        val ok = try { DriveBackup.maybeBackup(app, store, force = true) } catch (e: Exception) {
+                            saveProbe(store, "backup", "Backup failed: ${e.javaClass.simpleName}")
+                            false
+                        }
                         Background.onMain {
                             if (isDestroyed) return@onMain
+                            backupButton.isEnabled = true
                             toast(if (ok) "Backup saved" else "Backup failed; check that the backup folder or file still exists")
                             render()
                         }
                     }
                 }
-                button("Stop backing up") { DriveBackup.disable(this@MainActivity); render() }
+                button("Stop backing up") {
+                    confirm("Stop backing up?", "Battery Lab will stop saving copies to your Drive folder. Files already saved stay there.",
+                        "Stop backing up", "Cancel") { DriveBackup.disable(this@MainActivity); render() }
+                }
             }
         }
 
@@ -391,8 +395,16 @@ class MainActivity : StyledActivity() {
                     // Checked under the lock that guards test starts. A start that begins after this
                     // check sets testStartingSinceMs on the worker before its own reading, so the
                     // main-thread recheck below refuses rather than reading during a no-Bluetooth test.
-                    val allowed = synchronized(PollScheduler.experimentLock) {
-                        !pendingAfterRetiringExpired(applicationContext) && ExperimentEndpoint.bleAllowed(store.activeExperiment()?.mode)
+                    val allowed = try {
+                        synchronized(PollScheduler.experimentLock) {
+                            if (startPendingNow()) false else {
+                                val mode = store.activeExperiment()?.mode
+                                !pendingAfterRetiringExpired(applicationContext) && ExperimentEndpoint.bleAllowed(mode)
+                            }
+                        }
+                    } catch (e: Exception) {
+                        reportTestReadFailure(e)
+                        return@execute
                     }
                     Background.onMain {
                         if (isDestroyed || isFinishing) return@onMain
@@ -406,23 +418,8 @@ class MainActivity : StyledActivity() {
             button(if (l.ringEnabled) "Stop Ring monitoring"
                 else "Enable Ring monitoring (every ${PollScheduler.intervalLabel(l.interval)})") {
                 if (ringAddress == null) { toast("Choose your Ring first"); return@button }
-                val app = applicationContext
                 // Do what the button said, even if retiring an expired start changes the setting first.
-                val enable = !l.ringEnabled
-                Background.io.execute {
-                    // A pending start owns the monitoring setting until it starts or is undone.
-                    val changed = synchronized(PollScheduler.experimentLock) {
-                        (!pendingAfterRetiringExpired(app) &&
-                            ExperimentEndpoint.monitoringSwitchAllowed(store.activeExperiment()?.mode)).also { allowed ->
-                            if (allowed) PollScheduler.setRingEnabled(app, enable)
-                        }
-                    }
-                    Background.onMain {
-                        if (isDestroyed || isFinishing) return@onMain
-                        if (changed) render()
-                        else toast("Finish the current test, or wait for one to start, before changing Ring monitoring")
-                    }
-                }
+                setRingMonitoring(!l.ringEnabled)
             }
             val event = l.event
             if (event != null) addView(label("Last BLE diagnostic: $event", 12f, quiet))
@@ -436,15 +433,22 @@ class MainActivity : StyledActivity() {
                     "started ${BatteryStore.format(active.startMs)} at ${active.startPct}%", 14f, ink, true))
                 addView(label("Elapsed: ${f((System.currentTimeMillis() - active.startMs) / 3_600_000.0)}h · Target 12h · " +
                     "set aside without a result after ${ExperimentEndpoint.MAX_RUN_MS / 3_600_000L}h", 13f, quiet))
-                button("Finish active test") { finishTest(active.id) }
-                button("Abandon test (no result)") { abandon(active.id) }
+                lateinit var finishButton: View
+                finishButton = button("Finish active test") {
+                    finishButton.isEnabled = false
+                    finishTest(active.id) { finishButton.isEnabled = true }
+                }
+                button("Abandon test (no result)") {
+                    confirm("Abandon this test?", "It ends now with no result. This can't be undone.",
+                        "Abandon test", "Keep running") { abandon(active.id) }
+                }
             } else {
                 button("Start 12h baseline · monitoring OFF") { startTest("baseline") }
                 button("Start 12h monitored · monitoring ON") { startTest("monitoring") }
                 button("Start Ring alone · watch off your wrist") { startTest("ring_alone") }
                 button("Start Ring + Watch · both worn") { startTest("ring_with_watch") }
             }
-            val results = l.results
+            val results = l.results.filterNot { it.experiment.endMs == null && it.experiment.abandonedMs == null }
             if (results.isEmpty()) addView(label("No completed tests yet", 13f, quiet))
             for (r in results.take(8)) {
                 val e = r.experiment
@@ -518,8 +522,10 @@ class MainActivity : StyledActivity() {
      * Android's charge counter.
      */
     private fun renderBatteryLifeSection(devices: List<Pair<String, String>>, colors: List<Int>, perDevice: List<HomeHistory.Life>) {
-        val day = java.text.SimpleDateFormat("EEE h:mm a", Locale.getDefault())
-        val weekFmt = java.text.SimpleDateFormat("MMM d", Locale.getDefault())
+        val now = System.currentTimeMillis()
+        val locale = Locale.getDefault()
+        val zone = TimeZone.getDefault()
+        val weekFmt = java.text.SimpleDateFormat("MMM d", locale)
         // One scale for every bar so devices compare at a glance.
         val maxHours = perDevice.flatMap { it.stretches.takeLast(4).map { it.fullChargeHours } }.maxOrNull() ?: 1.0
         section("Battery life", "How long a charge lasts.", "Each bar is one stretch between charges, " +
@@ -532,7 +538,7 @@ class MainActivity : StyledActivity() {
                     return@forEachIndexed
                 }
                 for (s in stretches.takeLast(4).asReversed()) addView(barRow(
-                    day.format(s.startMs).uppercase(Locale.getDefault()), s.fullChargeHours / maxHours,
+                    batteryLifeStartLabel(s.startMs, now, locale, zone), s.fullChargeHours / maxHours,
                     "${s.fullChargeHours.roundToInt()} h", colors[i],
                     "${s.fromPct}% → ${s.toPct}% over ${f1(s.hours)} h"))
                 val weeks = perDevice[i].weeks
@@ -630,14 +636,7 @@ class MainActivity : StyledActivity() {
                 else android.text.format.DateUtils.FORMAT_SHOW_DATE or android.text.format.DateUtils.FORMAT_ABBREV_MONTH)
         }
         val other = board.other
-        val otherLabel = when (other?.source) {
-            SamsungWidgetSource.SOURCE -> "Samsung widget"
-            "ring_ble" -> "Ring over Bluetooth"
-            "android" -> "Android"
-            "wear_os" -> "Watch app"
-            "manual_widget" -> "Your entry"
-            else -> "Other source"
-        }
+        val otherLabel = readingSourceLabel(other?.source)
         // Android's own estimates exist only for this phone; Samsung's widget offers none.
         fun span(ms: Long) = BatteryMath.timeLeftLabel(ms / 3_600_000.0).let { (v, u) -> "$v ${u.removeSuffix(" left")}" }
         val androidLine = when {
@@ -746,7 +745,7 @@ class MainActivity : StyledActivity() {
         // The Unrestricted warning lives at the top of the page (see render): without the exemption,
         // Adaptive Battery demoted the app to RARE in the soak test and the job stopped for hours.
         section("Widget source", "Samsung Battery widget", "Reads the percentages Samsung's widget already shows, " +
-            "about every 15 minutes and whenever you open Battery Lab. No Bluetooth, no extra wakeups.",
+            "about every ${PollScheduler.intervalLabel(l.interval)} and whenever you open Battery Lab. No Bluetooth, no extra wakeups.",
             tag = if (connected) "Connected" else "Off").apply {
             if (!connected) {
                 addView(label("Not connected. Android will ask you to allow Battery Lab to use the widget.", 13f, quiet))
@@ -765,9 +764,12 @@ class MainActivity : StyledActivity() {
             }
             button("Read widget now") { refreshWidget(); render() }
             button("Disconnect widget source") {
-                SamsungWidgetSource.disconnect(this@MainActivity)
-                widgetSnapshot = null
-                render()
+                confirm("Disconnect Samsung's Battery widget?", "Ring and Watch readings stop until you connect it again. Your history stays.",
+                    "Disconnect widget source", "Cancel") {
+                    SamsungWidgetSource.disconnect(this@MainActivity)
+                    widgetSnapshot = null
+                    render()
+                }
             }
         }
     }
@@ -864,19 +866,54 @@ class MainActivity : StyledActivity() {
             val slots = widgetSnapshot?.slots?.size ?: 0
             toast(when {
                 slots > 0 -> "Samsung Battery widget connected ($slots ${if (slots == 1) "device" else "devices"} visible)"
-                settingsCancelled -> "Widget added, but it shows no readings. Tap Connect again to finish its settings."
-                else -> "Widget added, but it shows no readings yet. Check again in a minute."
+                else -> "Widget added, but it shows no readings yet. If that stays, open Show lab tools, " +
+                    "tap Disconnect widget source, then connect it again."
             })
             render()
         }, 1500)
     }
 
-    private fun chooseRing() {
-        if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
-            != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), REQUEST_BLUETOOTH_PICK)
-            return
+    private fun hasRingPermission() = Build.VERSION.SDK_INT < 31 ||
+        checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+
+    /** Returns true while Android is handling the request for this action. */
+    private fun requestRingPermission(action: RingAction): Boolean {
+        if (hasRingPermission()) return false
+        if (pendingRingAction == null) {
+            pendingRingAction = action
+            requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), REQUEST_BLUETOOTH)
         }
+        return true
+    }
+
+    private fun setRingMonitoring(enable: Boolean) {
+        if (enable && requestRingPermission(RingAction.ENABLE_MONITORING)) return
+        val app = applicationContext
+        Background.io.execute {
+            // A pending start owns the monitoring setting until it starts or is undone.
+            val changed = try {
+                synchronized(PollScheduler.experimentLock) {
+                    if (startPendingNow()) false else {
+                        val mode = store.activeExperiment()?.mode
+                        (!pendingAfterRetiringExpired(app) && ExperimentEndpoint.monitoringSwitchAllowed(mode)).also { allowed ->
+                            if (allowed) PollScheduler.setRingEnabled(app, enable)
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                reportTestReadFailure(e)
+                return@execute
+            }
+            Background.onMain {
+                if (isDestroyed || isFinishing) return@onMain
+                if (changed) render()
+                else toast("Finish the current test, or wait for one to start, before changing Ring monitoring")
+            }
+        }
+    }
+
+    private fun chooseRing() {
+        if (requestRingPermission(RingAction.CHOOSE)) return
         val devices = RingReader.pairedDevices(this)
         if (devices.isEmpty()) {
             toast("No paired Bluetooth devices visible. Pair your Ring in Galaxy Wearable first.")
@@ -884,22 +921,35 @@ class MainActivity : StyledActivity() {
         }
         // Every bonded device is listed (a renamed Ring must stay choosable), but likely Rings come
         // first and the rest are marked, so a headset or car is harder to pick by mistake.
-        val ringFirst = devices.sortedBy { if (RingReader.looksLikeRing(it.name)) 0 else 1 }
-        val names = ringFirst.map {
-            "${it.name ?: "Unnamed"}  (${it.address})" + if (RingReader.looksLikeRing(it.name)) "" else "  · not a Ring?"
+        val ringFirst = try {
+            devices.map { it.name to it.address }.sortedBy { (name, _) -> if (RingReader.looksLikeRing(name)) 0 else 1 }
+        } catch (_: SecurityException) {
+            toast(NEARBY_DEVICES_REQUIRED)
+            return
+        }
+        val names = ringFirst.map { (name, address) ->
+            "${name ?: "Unnamed"}  ($address)" + if (RingReader.looksLikeRing(name)) "" else "  · not a Ring?"
         }.toTypedArray()
         AlertDialog.Builder(this).setTitle("Choose your already-paired Galaxy Ring")
             .setItems(names) { _, which ->
                 val app = applicationContext
-                val address = ringFirst[which].address
+                val address = ringFirst[which].second
                 Background.io.execute {
-                    val changed = synchronized(PollScheduler.experimentLock) {
-                        // Also refused while a start is pending, so one test never mixes two Rings.
-                        if (pendingAfterRetiringExpired(app) || store.activeExperiment() != null) false else {
-                            PollScheduler.setRingEnabled(app, false)
-                            PollScheduler.prefs(app).edit().putString(PollScheduler.RING_ADDRESS, address).apply()
-                            true
+                    val changed = try {
+                        synchronized(PollScheduler.experimentLock) {
+                            // Also refused while a start is pending, so one test never mixes two Rings.
+                            if (startPendingNow()) false else {
+                                val active = store.activeExperiment()
+                                if (pendingAfterRetiringExpired(app) || active != null) false else {
+                                    PollScheduler.setRingEnabled(app, false)
+                                    PollScheduler.prefs(app).edit().putString(PollScheduler.RING_ADDRESS, address).apply()
+                                    true
+                                }
+                            }
                         }
+                    } catch (e: Exception) {
+                        reportTestReadFailure(e)
+                        return@execute
                     }
                     Background.onMain {
                         if (isDestroyed || isFinishing) return@onMain
@@ -914,6 +964,7 @@ class MainActivity : StyledActivity() {
     private fun readRing(failed: () -> Unit = {}, ready: (Reading) -> Unit) {
         val address = PollScheduler.ringAddress(this)
         if (address == null) { toast("Choose your paired Ring first"); failed(); return }
+        if (!hasRingPermission()) { toast(NEARBY_DEVICES_REQUIRED); failed(); return }
         if (reader != null) { toast("A Ring reading is already in progress"); failed(); return }
         toast("Requesting Ring battery percentage…")
         reader = RingReader(applicationContext, address, "manual") { reading, error ->
@@ -945,18 +996,20 @@ class MainActivity : StyledActivity() {
             hint = "Battery percentage (0–100)"
             setSingleLine(true)
         }
-        AlertDialog.Builder(this).setTitle("Enter Samsung widget Ring reading")
-            .setView(edit).setPositiveButton("Save") { _, _ ->
-                val pct = edit.text.toString().toIntOrNull()
-                if (pct == null || pct !in 0..100) { toast("Enter 0–100"); return@setPositiveButton }
-                val app = applicationContext
-                appendReading(Reading(PollScheduler.ringDeviceId(app), System.currentTimeMillis(), pct, null, "manual_widget",
-                    detail = ReadingDetail.clock(app, "manual"))) { saved ->
-                    if (isDestroyed) return@appendReading
-                    if (!saved) toast("Couldn't save that reading. Try again.")
-                    render()
-                }
-            }.setNegativeButton("Cancel", null).show()
+        val dialog = AlertDialog.Builder(this).setTitle("Enter Samsung widget Ring reading")
+            .setView(edit).setPositiveButton("Save", null).setNegativeButton("Cancel", null).show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val pct = edit.text.toString().toIntOrNull()
+            if (pct == null || pct !in 0..100) { edit.error = "Enter 0–100"; return@setOnClickListener }
+            dialog.dismiss()
+            val app = applicationContext
+            appendReading(Reading(PollScheduler.ringDeviceId(app), System.currentTimeMillis(), pct, null, "manual_widget",
+                detail = ReadingDetail.clock(app, "manual"))) { saved ->
+                if (isDestroyed) return@appendReading
+                if (!saved) toast("Couldn't save that reading. Try again.")
+                render()
+            }
+        }
     }
 
     /** Saves off the main thread; [done] then runs on the main thread with whether the save worked. */
@@ -1014,6 +1067,8 @@ class MainActivity : StyledActivity() {
 
     private fun startTest(mode: String) {
         val app = applicationContext
+        if (mode == "monitoring" && PollScheduler.ringAddress(app) != null &&
+            requestRingPermission(RingAction.START_MONITORED_TEST)) return
         Background.io.execute {
             if (isDestroyed || isFinishing) return@execute
             val now = android.os.SystemClock.elapsedRealtime()
@@ -1093,30 +1148,34 @@ class MainActivity : StyledActivity() {
         }
     }
 
-    private fun finishTest(id: Long) {
+    private fun finishTest(id: Long, done: () -> Unit) {
         Background.io.execute {
             val experiment = try { store.activeExperiment()?.takeIf { it.id == id } } catch (e: Exception) {
-                showExperimentResult("Couldn't read the stored test. Try again in a moment.")
+                showExperimentResult("Couldn't read the stored test. Try again in a moment.", done)
                 return@execute
             }
             Background.onMain {
                 if (isDestroyed || isFinishing) return@onMain
-                if (experiment == null) render() else finishTest(experiment)
+                if (experiment == null) { done(); render() } else finishTest(experiment, done)
             }
         }
     }
 
-    private fun finishTest(experiment: Experiment) {
+    private fun finishTest(experiment: Experiment, done: () -> Unit) {
         if (PollScheduler.ringDeviceId(this) != experiment.device) {
             toast("Original Ring no longer selected")
+            done()
             return
         }
         // Monitoring stays as it was until the final reading has been saved.
-        if (ExperimentEndpoint.pastCap(experiment.startMs, System.currentTimeMillis())) { setAsideOverdue(experiment); return }
+        if (ExperimentEndpoint.pastCap(experiment.startMs, System.currentTimeMillis())) { setAsideOverdue(experiment, done); return }
         val app = applicationContext
-        freshRingReading(experiment.mode) { reading ->
+        freshRingReading(experiment.mode, failed = done) { reading ->
             // The reading may arrive late: check again, and finish only the test that asked for it.
-            if (ExperimentEndpoint.pastCap(experiment.startMs, System.currentTimeMillis())) { setAsideOverdue(experiment); return@freshRingReading }
+            if (ExperimentEndpoint.pastCap(experiment.startMs, System.currentTimeMillis())) {
+                setAsideOverdue(experiment, done)
+                return@freshRingReading
+            }
             Background.io.execute {
                 val message = try {
                     val finished = synchronized(PollScheduler.experimentLock) {
@@ -1126,15 +1185,16 @@ class MainActivity : StyledActivity() {
                     }
                     if (finished) "Experiment finished" else "That test is no longer running; nothing saved"
                 } catch (e: Exception) { "Couldn't finish the test. Try again in a moment." }
-                showExperimentResult(message)
+                showExperimentResult(message, done)
             }
         }
     }
 
-    private fun setAsideOverdue(experiment: Experiment) = abandon(experiment.id, overdue = experiment)
+    private fun setAsideOverdue(experiment: Experiment, done: () -> Unit) =
+        abandon(experiment.id, overdue = experiment, done = done)
 
     /** Ends the requested test without a result and restores the previous monitoring setting. */
-    private fun abandon(id: Long, overdue: Experiment? = null) {
+    private fun abandon(id: Long, overdue: Experiment? = null, done: () -> Unit = {}) {
         val app = applicationContext
         val maxHours = ExperimentEndpoint.MAX_RUN_MS / 3_600_000L
         Background.io.execute {
@@ -1155,16 +1215,29 @@ class MainActivity : StyledActivity() {
                     }
                 }
             } catch (e: Exception) { "Couldn't set aside the test. Try again in a moment." }
-            showExperimentResult(message)
+            showExperimentResult(message, done)
         }
     }
 
-    private fun showExperimentResult(message: String?) {
+    private fun showExperimentResult(message: String?, done: () -> Unit = {}) {
         Background.onMain {
             if (isDestroyed || isFinishing) return@onMain
+            done()
             if (message != null) toast(message)
             render()
         }
+    }
+
+    private fun reportTestReadFailure(error: Exception) {
+        android.util.Log.w(TAG, "Test read failed: ${error.javaClass.simpleName}")
+        Background.onMain {
+            if (!isDestroyed && !isFinishing) toast("Couldn't read the stored test. Try again in a moment.")
+        }
+    }
+
+    private fun confirm(title: String, message: String, action: String, cancel: String, confirmed: () -> Unit) {
+        AlertDialog.Builder(this).setTitle(title).setMessage(message)
+            .setPositiveButton(action) { _, _ -> confirmed() }.setNegativeButton(cancel, null).show()
     }
 
     private fun export() {
@@ -1199,7 +1272,11 @@ class MainActivity : StyledActivity() {
             val app = applicationContext
             try {
                 DriveBackup.enableFolder(this, uri)
-            } catch (e: Exception) { toast("Couldn't use that folder: ${e.message}"); return }
+            } catch (e: Exception) {
+                queueProbe("backup", "Backup folder selection failed: ${e.javaClass.simpleName}")
+                toast("Couldn't use that folder. Pick it again, or choose another one.")
+                return
+            }
             Background.io.execute {
                 val ok = DriveBackup.maybeBackup(app, store, force = true)
                 Background.onMain {
@@ -1260,14 +1337,23 @@ class MainActivity : StyledActivity() {
         }
     }
 
-    private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     private fun f(number: Double): String = String.format(Locale.US, "%.2f", number)
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode != REQUEST_BLUETOOTH_PICK) return
-        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) chooseRing()
-        else toast("Battery Lab needs Nearby devices permission to list your Ring. Allow it in Settings › Apps › Battery Lab › Permissions.")
+        if (requestCode != REQUEST_BLUETOOTH) return
+        val action = pendingRingAction
+        pendingRingAction = null
+        if (action == null || isDestroyed || isFinishing) return
+        if (grantResults.firstOrNull() != PackageManager.PERMISSION_GRANTED) {
+            toast(NEARBY_DEVICES_REQUIRED)
+            return
+        }
+        when (action) {
+            RingAction.CHOOSE -> chooseRing()
+            RingAction.ENABLE_MONITORING -> setRingMonitoring(true)
+            RingAction.START_MONITORED_TEST -> startTest("monitoring")
+        }
     }
 
     override fun onDestroy() {
@@ -1296,6 +1382,7 @@ class BatteryGraph(context: android.content.Context, private val series: List<Li
         set(value) {
             if (field == value) return
             field = value
+            updateDescription()
             if (plot != null) plot = buildPlot()
             invalidate()
         }
@@ -1315,6 +1402,16 @@ class BatteryGraph(context: android.content.Context, private val series: List<Li
     private data class Tick(val y: Float, val label: String)
     private data class Plot(val lo: Double, val hi: Double, val lines: List<Line?>, val ticks: List<Tick>)
     private var plot: Plot? = null
+
+    init {
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+        updateDescription()
+    }
+
+    private fun updateDescription() {
+        val name = if (metric == Metric.TEMP) "temperature" else metric.label.lowercase(Locale.US)
+        contentDescription = "48-hour chart of $name. Drag across it to read each value."
+    }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
@@ -1376,7 +1473,7 @@ class BatteryGraph(context: android.content.Context, private val series: List<Li
             value(r, Metric.POWER)?.let { parts += String.format(Locale.US, "%.2f W", it) }
             r.tempTenthsC?.let { parts += String.format(Locale.US, "%.1f\u00b0C", it / 10.0) }
             r.detail?.transport?.let { parts += it }
-            parts += r.source
+            parts += readingSourceLabel(r.source)
             "${names.getOrElse(i) { "Line ${i + 1}" }}: ${parts.joinToString(" \u00b7 ")}"
         }
         return if (lines.isEmpty()) "$time \u00b7 no reading nearby" else "$time\n${lines.joinToString("\n")}"

@@ -281,7 +281,7 @@ class BatteryPollService : JobService() {
                 changedBucket?.let { store.logProbe("job", "Standby bucket now $it") }
                 phone?.let(store::append)
                 saveWidget()
-                widgetError?.let { store.logProbe(SamsungWidgetSource.SOURCE, "Widget read failed: ${it.javaClass.simpleName}: ${it.message}") }
+                widgetError?.let { store.logProbe(SamsungWidgetSource.SOURCE, "Widget read failed: ${it.javaClass.simpleName}") }
             }
         }
         changedBucket?.let { prefs.edit().putInt(KEY_LAST_BUCKET, it).apply() }

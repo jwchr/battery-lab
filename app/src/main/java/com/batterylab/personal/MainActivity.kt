@@ -1296,7 +1296,7 @@ class MainActivity : StyledActivity() {
             // Background.io; only the local import runs there, and the copy is deleted afterward.
             Thread({
                 val message = try {
-                    val (rows, tests) = withLocalRestoreFile(app.cacheDir, open = {
+                    val result = withLocalRestoreFile(app.cacheDir, open = {
                         app.contentResolver.openInputStream(uri) ?: error("the file couldn't be opened")
                     }) { copy ->
                         try {
@@ -1308,7 +1308,7 @@ class MainActivity : StyledActivity() {
                             throw (e.cause as? Exception) ?: e
                         }
                     }
-                    "Restored $rows readings and $tests tests (duplicates skipped)"
+                    result.summary()
                 } catch (e: Exception) { "Restore failed: ${e.message ?: e.javaClass.simpleName}" }
                 Background.onMain { if (!isDestroyed) { toast(message); render() } }
             }, "restore-copy").start()

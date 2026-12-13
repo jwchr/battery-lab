@@ -129,7 +129,8 @@ A sensible fallback cadence is decided from that data, not assumed.
   `RingLinkAdapter`, the only RF code that touches `BluetoothGatt` (connectGatt with its own
   HandlerThread, disconnect, close, readRemoteRssi). It holds `RingReader`'s one-connection lock
   from before connect until after close and stays off while a battery test runs. `BleScanHub`
-  in `:rf` turns one unfiltered scan (`BleScanAdapter`) into `ble_scan` (Ring rows only) and
+  in `:rf` turns one unfiltered scan (`BleScanAdapter`) into `ble_scan` (the Ring and other
+  pinned devices in My devices mode, every result in Everything nearby mode) and
   `ble_others` (strongest other signal and distinct count per second, counted with a keyed
   hash whose key lives only in memory). `BluetoothWatch` is the session-only Bluetooth on/off
   receiver.
@@ -146,5 +147,6 @@ A sensible fallback cadence is decided from that data, not assumed.
   min_reader 1), `streams.csv`, `events.csv` and one `obs_<stream>.csv` per stream; a
   `bin_<stream>.dat` is kept byte for byte. Statistics are computed from the obs rows when the
   result card is shown and are never stored as observations.
-- Nothing runs outside a session: no service, receiver, scan, GATT client, job or timer. The battery database
-  gets only two `probe_events` lines per session; RF Lab adds nothing to its schema.
+- Nothing runs outside a session: no service, receiver, scan, GATT client, job or timer. The battery
+  database uses schema version 8. RF Lab records session starts and stops in `probe_events`, which
+  also holds timestamped diagnostic messages from across Battery Lab.

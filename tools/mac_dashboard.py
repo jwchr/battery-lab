@@ -27,6 +27,7 @@ import urllib.parse
 
 PKG = "com.batterylab.personal"
 HOST, PORT = "127.0.0.1", 8765
+ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 ADB = os.environ.get("ADB") or shutil.which("adb") or "/opt/homebrew/bin/adb"
 WORK = tempfile.mkdtemp(prefix="battery-lab-dash-")
 FIXED_DB = sys.argv[1] if len(sys.argv) > 1 else None
@@ -153,6 +154,11 @@ a.btn{display:inline-block;padding:6px 12px;border-radius:14px;background:#24456
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        # Only answer requests addressed to this machine by name, so a web page can't reach the
+        # dashboard through DNS rebinding (a hostile name re-pointed at 127.0.0.1).
+        if self.headers.get("Host", "") not in ALLOWED_HOSTS:
+            self.send_error(403)
+            return
         if self.path not in ("/", "/index.html"):
             self.send_error(404)
             return

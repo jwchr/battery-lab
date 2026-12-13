@@ -37,6 +37,27 @@ class DashboardRegressionTest(unittest.TestCase):
             db.commit()
         self.dashboard.FIXED_DB = str(path)
 
+    def test_rejects_requests_for_other_host_names(self):
+        import http.client, http.server, threading
+        self.dashboard.page = lambda: "<p>ok</p>"
+        server = http.server.HTTPServer(("127.0.0.1", 0), self.dashboard.Handler)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        port = server.server_address[1]
+        self.dashboard.ALLOWED_HOSTS = {f"127.0.0.1:{port}", f"localhost:{port}"}
+
+        def status(host):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("GET", "/", headers={"Host": host})
+            code = conn.getresponse().status
+            conn.close()
+            return code
+
+        self.assertEqual(200, status(f"127.0.0.1:{port}"))
+        self.assertEqual(200, status(f"localhost:{port}"))
+        self.assertEqual(403, status(f"attacker.example:{port}"))
+
     def test_clamped_errors_and_special_path(self):
         page = self.dashboard.page()
         for status, lab, android in [("depleted", "0.0", "0.0"),

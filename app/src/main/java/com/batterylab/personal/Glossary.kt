@@ -346,5 +346,7 @@ object Glossary {
             "Use the saved inventory status for phone fields; most are recorded if any value exists, or unavailable after 3 detailed readings without one. Watch and Ring battery fields other than percent and charging are shown as unavailable, even in older inventories; radio diagnostics are omitted. Widget percent has unknown age because its measurement time is not exposed.")
         entry("Observed step", "The smallest saved nonzero change in a reported battery field, in its stored units.",
             "Take absolute differences between consecutive available numeric phone values, remove zeros, and keep the smallest. Saved wearable percent steps can be shown, but steps for unmeasured wearable fields are removed. This describes observed resolution, not guaranteed sensor accuracy.")
+        entry("Low-confidence current", "Very small currents, under 20 mA charging or draining, are marked as rough.",
+            "Phone current sensors are least precise near zero. As a rule of thumb, not a measured limit for this phone, Battery Lab marks readings under 20 mA either way with a ~ and shades that band on the Current chart. Read them as rough estimates.")
     }
 }

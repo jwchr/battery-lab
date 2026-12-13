@@ -188,11 +188,16 @@ class StatsWearableHonestyTest {
         }
     }
 
-    @Test fun percentAndChargingCapabilitiesKeepTheirEvidenceAndUnknownAge() {
+    @Test fun percentCapabilitiesKeepTheirEvidenceAndUnknownAge() {
         val rows = listOf(capability("watch", "percent_widget", CapabilityProbe.UNKNOWN_AGE),
-            capability("watch", "percent_wear_os"), capability("ring", "percent_ble"),
-            capability("ring", "charging"))
+            capability("watch", "percent_wear_os"), capability("ring", "percent_ble"))
         assertEquals(rows, StatsCapabilities.batteryOnly(rows))
+    }
+
+    @Test fun anInventoryChargingRowDoesNotClaimStoredCapabilityEvidence() {
+        val row = StatsCapabilities.batteryOnly(listOf(capability("ring", "charging"))).single()
+        assertEquals(CapabilityProbe.UNSUPPORTED, row.status)
+        assertNull(row.lastValueSample)
     }
 
     @Test fun phoneCapabilitiesAreUnchanged() {

@@ -6,10 +6,10 @@ object StatsCapabilities {
         when {
             row.deviceKind !in setOf("watch", "ring") -> row
             row.fieldKey == "rssi" -> null // Radio diagnostics belong in RF Lab, not battery stats.
-            row.fieldKey in setOf("percent_widget", "percent_wear_os", "percent_ble", "charging") -> row
+            row.fieldKey in setOf("percent_widget", "percent_wear_os", "percent_ble") -> row
             else -> row.copy(status = CapabilityProbe.UNSUPPORTED, sourceApi = "—", units = "—",
                 lastValueSample = null, observedMinStep = null,
-                notes = "Not measured: only battery percent and charging state are available")
+                notes = "This inventory lists battery percent only")
         }
     }
 }

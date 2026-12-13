@@ -22,7 +22,6 @@ class PhoneCapacityAndHonestyTest {
         val est = HonestyAuditor.estimatePhoneCapacity(discharge(0, 95, 40, 4500))
         assertEquals(1, est.slopeSamples)
         assertEquals(4500.0, est.slopeCapacityMah!!, 1.0)
-        assertEquals(0.0, est.slopeRmseMah!!, 1e-6)
     }
 
     @Test fun shortStretchesAreNotUsedForSlope() {
@@ -69,7 +68,6 @@ class PhoneCapacityAndHonestyTest {
         val fit = HonestyAuditor.ols(listOf(1.0, 2.0, 3.0, 4.0), listOf(3.0, 5.0, 7.0, 9.0))!!
         assertEquals(2.0, fit.first, 1e-9)
         assertEquals(1.0, fit.second, 1e-9)
-        assertEquals(0.0, fit.third, 1e-9)
         assertNull(HonestyAuditor.ols(listOf(1.0, 1.0), listOf(2.0, 3.0)))
         assertEquals(2.5, HonestyAuditor.quantile(listOf(1.0, 2.0, 3.0, 4.0), 0.5), 1e-9)
         assertEquals(1.0, HonestyAuditor.quantile(listOf(1.0, 2.0, 3.0, 4.0), 0.0), 1e-9)

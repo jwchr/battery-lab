@@ -34,7 +34,7 @@ data class Span(val startMs: Long, val endMs: Long) {
 /**
  * One app's estimated share of the battery drain in the analysed window.
  * [percent] is its share above idle; [mahUsed] the same in mAh when capacity is known.
- * [activePctPerHour] and [activeWatts] are the whole phone's drain while this app was on screen
+ * [activeWatts] is the whole phone's power while this app was on screen
  * (including idle), for apps with at least 10 minutes on screen. [backgroundServiceHours] is time
  * it ran a foreground service with the screen off.
  */
@@ -43,14 +43,12 @@ data class AppDrain(
     val foregroundHours: Double,
     val percent: Double,
     val mahUsed: Double? = null,
-    val activePctPerHour: Double? = null,
     val activeWatts: Double? = null,
     val backgroundServiceHours: Double = 0.0
 )
 
 data class DrainBreakdown(
     val screenOnHours: Double,
-    val screenOffHours: Double,
     /** % per hour with the screen off: the phone's "idle" cost. */
     val screenOffRate: Double?,
     /** % per hour with the screen on, including that idle cost. */
@@ -151,7 +149,7 @@ object DrainAnalysis {
         val darkHours = dark.sumOf { it.to - it.from } / HOUR
         val offRate = if (darkHours >= 1.0) dark.sumOf { it.drop } / darkHours else null
         // Unknown idle drain is not zero idle drain: without a baseline, nothing is split.
-        if (offRate == null) return DrainBreakdown(onMs / HOUR, offMs / HOUR, null, null, totalDrop, 0.0, emptyList(), usedCounter)
+        if (offRate == null) return DrainBreakdown(onMs / HOUR, null, null, totalDrop, 0.0, emptyList(), usedCounter)
 
         val index = apps.mapValues { SpanIndex(it.value) }
         // Idle is priced over the whole window, not step by step: with 1% steps most quarter-hours
@@ -198,7 +196,6 @@ object DrainAnalysis {
             raw[UNATTRIBUTED] = (raw[UNATTRIBUTED] ?: 0.0) + max(0.0, otherOnDrop - offRate * otherOnMs / HOUR)
             // The same screen time also counts toward Other's on-screen hours and intensity.
             fgMs[UNATTRIBUTED] = (fgMs[UNATTRIBUTED] ?: 0L) + otherOnMs
-            activeDrop[UNATTRIBUTED] = (activeDrop[UNATTRIBUTED] ?: 0.0) + otherOnDrop
             otherOnWh?.let { activeWh[UNATTRIBUTED] = (activeWh[UNATTRIBUTED] ?: 0.0) + it }
         }
         val above = totalDrop - standby
@@ -224,11 +221,10 @@ object DrainAnalysis {
             val intense = fgHours >= 10 / 60.0
             AppDrain(app, fgHours, pct,
                 mahUsed = capacityMah?.let { pct / 100.0 * it },
-                activePctPerHour = if (intense) (activeDrop[app] ?: 0.0) / fgHours else null,
                 activeWatts = if (intense) activeWh[app]?.let { it / fgHours } else null,
                 backgroundServiceHours = screenOffServiceHours[app] ?: 0.0)
         }.filter { it.percent > 0.0 || it.backgroundServiceHours > 0.0 }.sortedByDescending { it.percent }
-        return DrainBreakdown(onMs / HOUR, offMs / HOUR, offRate, onRate, totalDrop, standby, list, usedCounter)
+        return DrainBreakdown(onMs / HOUR, offRate, onRate, totalDrop, standby, list, usedCounter)
     }
 
     /** [steps] are positive, ordered, and non-overlapping: retained pairs of adjacent readings. */

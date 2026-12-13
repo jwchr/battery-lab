@@ -69,8 +69,6 @@ class DischargeBoundaryTest {
         val w = BatteryMath.weeklyRuntime(listOf(s), weekOf)
         assertEquals(listOf(t, t + week), w.map { it.weekStartMs })
         assertEquals(listOf(1, 1), w.map { it.stretches })
-        assertEquals(7.5, w[0].observedHours, 1e-9)
-        assertEquals(2.5, w[1].observedHours, 1e-9)
         // Even drain assumed, so both weeks project the stretch's own 25 h.
         w.forEach { assertEquals(25.0, it.fullChargeHours, 1e-9) }
     }

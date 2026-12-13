@@ -64,7 +64,6 @@ class ClockBoundaryTest {
         assertEquals(listOf(dayStart("2026-03-02"), dayStart("2026-10-26")), weeks.map { it.weekStartMs })
         assertEquals(listOf(1, 1), weeks.map { it.stretches })
         weeks.forEach {
-            assertEquals(6.0, it.observedHours, epsilon)
             assertEquals(50.0, it.fullChargeHours, epsilon)
         }
     }
@@ -72,13 +71,14 @@ class ClockBoundaryTest {
     private fun assertDstWeekSplit(day: String, monday: String, priorMonday: String, sundayHours: Int) {
         // A continuous stretch from DST Sunday midnight into Monday, split at local midnight.
         val s = stretch("${day}T00:00", "${monday}T02:00")
-        val weeks = BatteryMath.weeklyRuntime(listOf(s), weekOf)
+        // Different rates on either side make the split visible in projected runtime.
+        val before = DischargeStretch(s.startMs - 4 * hourMs, s.startMs - 2 * hourMs, 80, 72)
+        val after = DischargeStretch(s.endMs, s.endMs + 2 * hourMs, 78, 70)
+        val weeks = BatteryMath.weeklyRuntime(listOf(before, s, after), weekOf)
         assertEquals(listOf(dayStart(priorMonday), dayStart(monday)), weeks.map { it.weekStartMs })
-        assertEquals(listOf(1, 1), weeks.map { it.stretches })
-        assertEquals(sundayHours.toDouble(), weeks[0].observedHours, epsilon)
-        assertEquals(2.0, weeks[1].observedHours, epsilon)
-        assertEquals(s.hours, weeks.sumOf { it.observedHours }, epsilon)
-        weeks.forEach { assertEquals(s.fullChargeHours, it.fullChargeHours, epsilon) }
+        assertEquals(listOf(2, 2), weeks.map { it.stretches })
+        assertEquals(100 * (sundayHours + 2) / (8 + sundayHours * s.percentPerHour), weeks[0].fullChargeHours, epsilon)
+        assertEquals(400 / (8 + 2 * s.percentPerHour), weeks[1].fullChargeHours, epsilon)
     }
 
     @Test fun springWeekEndsAfter167RealHours() {

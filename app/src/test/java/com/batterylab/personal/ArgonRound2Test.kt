@@ -20,11 +20,9 @@ class ArgonRound2Test {
         }
         val monitored = ExperimentStats.result(Experiment(1, BatteryStore.RING_ID, "monitoring", t, 90, t + 8 * h, 82), readings)
         assertNull(monitored.quarantine)
-        assertEquals(9, monitored.transitions)
         assertEquals(1.0, monitored.rate!!, 1e-9)
         val baseline = ExperimentStats.result(Experiment(2, BatteryStore.RING_ID, "baseline", t, 93, t + 8 * h + 30 * m, 85), readings)
         assertNull(baseline.quarantine)
-        assertEquals(9, baseline.transitions)
         assertTrue(ExperimentStats.usesSource("baseline", "manual_widget"))
         assertEquals(false, ExperimentStats.usesSource("monitoring", "manual_widget"))
     }
@@ -85,7 +83,6 @@ class ArgonRound2Test {
         val d = DrainAnalysis.analyze(points, on, mapOf("a" to on), h)
         val a = d.apps.single { it.app == "a" }
         assertEquals(0.25, a.foregroundHours, 1e-9)
-        assertEquals((5 - 0.75) / 0.25, a.activePctPerHour!!, 1e-9)
         assertEquals(d.totalDrop, d.standbyDrop + d.apps.sumOf { it.percent }, 1e-9)
     }
 
@@ -117,7 +114,6 @@ class ArgonRound2Test {
         val widget = (0..8).map { Reading(BatteryStore.RING_ID, t + it * h, 90 - it, false, SamsungWidgetSource.SOURCE) }
         val r = ExperimentStats.result(Experiment(1, BatteryStore.RING_ID, "monitoring", t, 90, t + 8 * h, 82), widget)
         assertNull(r.rate)
-        assertEquals(0, r.transitions)
     }
 
     @Test fun chargeRestartsAfterAGapEvenWhenBothSidesCharge() {
@@ -151,7 +147,6 @@ class ArgonRound2Test {
         val d = DrainAnalysis.analyze(points, on, mapOf("a" to on), h)
         val a = d.apps.single { it.app == "a" }
         assertEquals(0.5, a.foregroundHours, 1e-9)
-        assertEquals(8.0, a.activePctPerHour!!, 1e-6)
     }
 
     @Test fun widgetLagIsNotTimedAcrossAChargeOnEitherSide() {

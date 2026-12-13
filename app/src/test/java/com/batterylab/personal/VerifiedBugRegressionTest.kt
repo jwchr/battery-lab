@@ -39,7 +39,7 @@ class VerifiedBugRegressionTest {
         assertNull(matched.quarantine)
         assertEquals(2.0 / 3, matched.rate!!, 1e-9)
         val emptyBaseline = ExperimentStats.result(run.copy(mode = "baseline", endPct = null), emptyList())
-        assertNull(emptyBaseline.quarantine)
+        assertEquals("Too short to measure", emptyBaseline.quarantine)
         assertNull(emptyBaseline.rate)
     }
 

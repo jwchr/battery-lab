@@ -96,19 +96,30 @@ class HomeHistoryTest {
 
     @Test fun experimentsPreserveInclusiveWindowsOrderAndQuarantine() {
         val run = Experiment(1, "sample", "baseline", start, 90, start + 12 * hour, 78)
-        val next = run.copy(id = 2, startMs = start + 12 * hour, startPct = 78, endMs = start + 24 * hour, endPct = 66)
-        val readings = (0..24).map { reading(it, 90 - it, source = "manual_widget") } +
-            listOf(reading(-1, 95, true), reading(25, 60, true))
-        val runs = listOf(run, next, next.copy(id = 3, endMs = null, endPct = null))
-        val actual = HomeHistory.experiments(runs, readings)
+        val next = run.copy(id = 2, startMs = start + 8 * hour, startPct = 82, endMs = start + 20 * hour, endPct = 70)
+        val readings = listOf(reading(-1, 95, true)) +
+            (0..24).map { reading(it, 90 - it, source = "manual_widget") } + reading(25, 60, true)
+        val running = next.copy(id = 3, startMs = start + 16 * hour, startPct = 74, endMs = null, endPct = null)
+        val now = start + 24 * hour
+        val runs = listOf(running, next, run)
+        val windows = mutableListOf<Triple<String, Long, Long>>()
+        val actual = HomeHistory.experiments(runs, now) { device, from, to ->
+            windows += Triple(device, from, to)
+            readings.filter { it.timeMs in from..to }
+        }
+        assertEquals(listOf(Triple("sample", running.startMs, now), Triple("sample", next.startMs, next.endMs!!),
+            Triple("sample", run.startMs, run.endMs!!)), windows)
         assertEquals(runs.map { e -> ExperimentStats.result(e, readings.filter {
             it.timeMs >= e.startMs && it.timeMs <= (e.endMs ?: Long.MAX_VALUE)
         }) }, actual)
-        assertEquals(1.0, actual[0].rate!!, 1e-9)
+        assertEquals("Still running", actual[0].quarantine)
         assertEquals(1.0, actual[1].rate!!, 1e-9)
-        assertEquals("Still running", actual[2].quarantine)
-        val charged = HomeHistory.experiments(listOf(run), readings + reading(6, 84, true)).single()
-        assertEquals("Charged during the run", charged.quarantine)
+        assertEquals(1.0, actual[2].rate!!, 1e-9)
+        val charged = HomeHistory.experiments(listOf(run, next), now) { _, from, to ->
+            (readings + reading(6, 84, true)).filter { it.timeMs in from..to }
+        }
+        assertEquals("Charged during the run", charged[0].quarantine)
+        assertEquals(actual[1], charged[1])
     }
 
     @Test fun emptyHistoryHasNoInventedValues() {
@@ -116,6 +127,6 @@ class HomeHistoryTest {
         assertTrue(life.stretches.isEmpty()); assertTrue(life.weeks.isEmpty()); assertNull(life.capacityMah)
         val board = HomeHistory.board(emptyList(), null, start, hour, false, gaps)
         assertNull(board.last); assertFalse(board.fresh); assertNull(board.projection); assertNull(board.historyRate)
-        assertTrue(HomeHistory.experiments(emptyList(), emptyList()).isEmpty())
+        assertTrue(HomeHistory.experiments(emptyList(), start) { _, _, _ -> error("Readings requested with no tests") }.isEmpty())
     }
 }

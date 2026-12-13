@@ -1,6 +1,6 @@
 package com.batterylab.personal
 
-/** Pure history analysis for the Home snapshot; no views, clocks, storage or radios. */
+/** History analysis and experiment windows for the Home snapshot. */
 internal object HomeHistory {
     const val RECENT_WEEKS = 8
     private const val FULL_WEEKS = 26
@@ -44,7 +44,7 @@ internal object HomeHistory {
         return Board(recent, last, fresh, projection, historyRate, other)
     }
 
-    fun experiments(runs: List<Experiment>, readings: List<Reading>): List<ExperimentResult> = runs.map { e ->
-        ExperimentStats.result(e, readings.filter { it.timeMs >= e.startMs && it.timeMs <= (e.endMs ?: Long.MAX_VALUE) })
+    fun experiments(runs: List<Experiment>, now: Long, between: (String, Long, Long) -> List<Reading>): List<ExperimentResult> = runs.map { e ->
+        ExperimentStats.result(e, between(e.device, e.startMs, e.endMs ?: now))
     }
 }

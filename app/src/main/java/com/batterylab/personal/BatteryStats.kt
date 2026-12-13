@@ -74,12 +74,15 @@ object BatteryStats {
         while (i < r.size) {
             if (r[i].charging != true) { i++; continue }
             var j = i + 1
-            while (j < r.size && r[j].percent == 100 && r[j].charging != true && r[j].source == SamsungWidgetSource.SOURCE) j++
+            while (j < r.size && isFullHoldCandidate(r[j])) j++
             for (k in i + 1 until (if (j == r.size) j else j - 1)) out[k] = r[k].copy(charging = true)
             i = maxOf(j, i + 1)
         }
         return out
     }
+
+    internal fun isFullHoldCandidate(reading: Reading): Boolean =
+        reading.percent == 100 && reading.charging != true && reading.source == SamsungWidgetSource.SOURCE
 
     /** [hourOf] maps a time to its local hour of day (0..23); injected so tests are timezone-free. */
     /** Steps longer than [GapLimits.stepMs] are gaps (phone off, job deferred) and are not counted as time. */

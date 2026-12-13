@@ -351,6 +351,20 @@ class BatteryStore private constructor(context: Context) :
     fun since(device: String, fromMs: Long): List<Reading> =
         query("device=? AND time_ms>=?", arrayOf(device, fromMs.toString()), null)
 
+    /** Every reading in the inclusive window, in the same order as [since]. */
+    fun between(device: String, fromMs: Long, toMs: Long): List<Reading> =
+        query("device=? AND time_ms BETWEEN ? AND ?", arrayOf(device, fromMs.toString(), toMs.toString()), null)
+
+    /**
+     * The last reading in the window that is not a full-hold candidate (the SQL mirror of
+     * [BatteryStats.isFullHoldCandidate]: not 100%, charging, or not from the widget), returned only
+     * if it was charging, since only then does a hold after it count as charging.
+     */
+    internal fun fullHoldAnchor(device: String, fromMs: Long, toMs: Long): Reading? =
+        query("device=? AND time_ms BETWEEN ? AND ? AND (percent IS NOT 100 OR charging=1 OR source IS NOT ?)",
+            arrayOf(device, fromMs.toString(), toMs.toString(), SamsungWidgetSource.SOURCE), "1")
+            .lastOrNull()?.takeIf { it.charging == true }
+
     /**
      * The watch's history from every path it arrives by (Samsung's widget and, once installed,
      * Battery Lab's watch app), merged in time order. A widget reading within 5 minutes of a

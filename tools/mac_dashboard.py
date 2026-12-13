@@ -156,7 +156,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         # Only answer requests addressed to this machine by name, so a web page can't reach the
         # dashboard through DNS rebinding (a hostile name re-pointed at 127.0.0.1).
-        if self.headers.get("Host", "") not in ALLOWED_HOSTS:
+        if self.headers.get("Host", "").strip().lower() not in ALLOWED_HOSTS:
             self.send_error(403)
             return
         if self.path not in ("/", "/index.html"):

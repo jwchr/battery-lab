@@ -25,7 +25,7 @@ class RangeExportActivity : StyledActivity() {
     private lateinit var custom: LinearLayout
     private lateinit var fromButton: Button
     private lateinit var toButton: Button
-    private lateinit var exportButton: Button
+    private lateinit var exportButton: View
     private lateinit var status: TextView
     private var from = LocalDate.now()
     private var to = from
@@ -45,7 +45,7 @@ class RangeExportActivity : StyledActivity() {
                 catch (e: Exception) { interrupted = true; null }
             }
         setUpPage()
-        section("Your data", "Export readings", "Analysis export — not a full backup; cannot restore. For a restorable backup, use the Export full backup button in Your data.").apply {
+        section("Your data", "Export readings", "A spreadsheet of readings for a chosen time range. It can't be restored into the app. To keep a backup you can restore, use Export full backup under Your data on the Home screen.").apply {
             addView(label("Range"))
             range = Spinner(this@RangeExportActivity).apply {
                 adapter = ArrayAdapter(this@RangeExportActivity, android.R.layout.simple_spinner_dropdown_item,
@@ -60,8 +60,8 @@ class RangeExportActivity : StyledActivity() {
             }
             addView(range)
             custom = LinearLayout(this@RangeExportActivity).apply { orientation = LinearLayout.VERTICAL }
-            fromButton = Button(this@RangeExportActivity).apply { setOnClickListener { pickDate(true) } }
-            toButton = Button(this@RangeExportActivity).apply { setOnClickListener { pickDate(false) } }
+            fromButton = Button(this@RangeExportActivity).apply { isAllCaps = false; setOnClickListener { pickDate(true) } }
+            toButton = Button(this@RangeExportActivity).apply { isAllCaps = false; setOnClickListener { pickDate(false) } }
             custom.addView(fromButton); custom.addView(toButton); addView(custom)
             custom.visibility = if (range.selectedItemPosition == RangeExport.Preset.CUSTOM.ordinal) View.VISIBLE else View.GONE
             names = CheckBox(this@RangeExportActivity).apply {
@@ -69,12 +69,8 @@ class RangeExportActivity : StyledActivity() {
                 isChecked = savedInstanceState?.getBoolean("names") ?: false
             }
             addView(names)
-            addView(label("Devices use aliases by default. Names include only recognized models already stored; unavailable or custom names stay blank. Both custom dates are included in your local time zone.", 13f))
-            exportButton = Button(this@RangeExportActivity).apply {
-                text = "Export CSV…"
-                setOnClickListener { prepare() }
-            }
-            addView(exportButton)
+            addView(label("Devices are listed as phone_1, watch_1, ring_1 and so on. Turn on names to add the model name when the app knows it. Custom dates use your phone's time zone, and both the From and Through days are included.", 13f))
+            exportButton = button("Export CSV…", primary = true) { prepare() }
             status = label("")
             status.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             addView(status)
@@ -121,7 +117,7 @@ class RangeExportActivity : StyledActivity() {
         val current = job
         val busy = current != null && current.phase != Phase.DONE
         range.isEnabled = !busy; names.isEnabled = !busy
-        fromButton.isEnabled = !busy; toButton.isEnabled = !busy; exportButton.isEnabled = !busy
+        fromButton.isEnabled = !busy; toButton.isEnabled = !busy; exportButton.isEnabled = !busy; exportButton.alpha = if (busy) 0.5f else 1f
         if (current != null) statusMessage = current.message
         status.text = current?.message ?: statusMessage
         if (resumed && current?.phase == Phase.READY) {

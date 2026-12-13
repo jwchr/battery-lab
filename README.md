@@ -5,45 +5,43 @@ Ring Bluetooth battery probe, discharge estimates, and paired baseline/monitorin
 
 ## Status / important limitations
 
-- **New in 0.3:** Battery Lab can host Samsung's own Battery widget, with your approval, and
-  record the Ring and Watch percentages it displays. This uses no Bluetooth and causes no
-  extra wearable wakeups. Each device is labeled once in the app. Evidence, limits and
+- **In daily use on one set of devices** (Galaxy S26 Ultra, Galaxy Watch8, Galaxy Ring). It is a
+  personal project, not a store app; other phones and firmware are untested.
+- **Ring and Watch percentages come from Samsung's own Battery widget**, which Battery Lab
+  hosts with your approval and reads about every 15 minutes. This uses no Bluetooth and causes
+  no extra wearable wakeups. Each device is labeled once in the app. Evidence, limits and
   source priority are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
-
-- **Source code prototype, not yet verified on real devices.** The battery calculations and
-  documented Ring battery-response decoding have been tested with local Kotlin smoke tests.
-  An Android APK build, installation, and actual BLE connectivity **have not yet been tested**.
 - Phone: samples native Android battery charge %, charging status, temperature, voltage, and
   optional **remaining charge** (µAh). Remaining charge is *not* true full battery capacity,
   degradation, or battery health.
-- Watch: separate Wear OS app reports its own battery over Google's Wear Data Layer,
-  approximately every **30 minutes** subject to operating-system scheduling and syncing.
-  Both apps use the same application ID and must be signed compatibly.
-- Ring: experimental second-client BLE GATT request for Samsung Galaxy Ring. It uses
-  Samsung DATA service `0x1B1B`, enables notifications, writes only the 3-byte battery
-  sync request `0B 0B 03`, and closes the connection within 20 seconds. **No gesture,
-  firmware, health-sensor, or account commands are sent.** Compatibility must be tested on
-  the user's actual ring, phone, and firmware. Some devices may not allow concurrent GATT.
-- Background jobs use Android JobScheduler and are **not exact-interval timers**. Phone
-  samples and optional Ring sampling are approximately every 15 minutes; Android battery
-  optimization may defer jobs or Bluetooth may fail. The app records the actual timestamp
-  and does not fabricate missing readings.
-- Samsung's battery widget is NOT accessed: proprietary widget data is not a documented
-  third-party API. There is a **manual widget-reading fallback** if direct BLE fails.
-- No INET permission, telemetry, remote account, subscriptions, database sync, or server.
-  Data stays in the app's local SQLite database; user-initiated CSV export is supported.
+- Watch: an optional Wear OS app reports its own battery over Google's Wear Data Layer about
+  every **2 hours**, as a cross-check on the widget. Both apps use the same application ID and
+  must be signed compatibly.
+- Ring over Bluetooth: an optional fallback, **off by default**. It uses Samsung DATA service
+  `0x1B1B`, enables notifications, writes only the 3-byte battery sync request `0B 0B 03`, and
+  closes the connection within 20 seconds. **No gesture, firmware, health-sensor, or account
+  commands are sent.** It runs only when you ask for it (a button, monitoring you turned on, or
+  a test you started).
+- Background jobs use Android JobScheduler and are **not exact-interval timers**. Checks are
+  about every 15 minutes; Android battery optimization may defer them. The app records the
+  actual timestamp and does not fabricate missing readings. Set Battery Lab's battery usage to
+  Unrestricted for steady checks; the app shows a reminder when it is not.
+- No internet permission, telemetry, account, subscription or server of its own. Data stays in
+  the app's local SQLite database. Copies leave the phone three ways: Android's own backup
+  to your Google account (history only, as a compressed CSV), a Google Drive folder you pick
+  through Android's file dialog, and a CSV export you start.
 
 ## Getting an APK
 
 The repository includes `.github/workflows/build-apks.yml`. Use the public GitHub
 repository `jwchr/battery-lab` and run
 **Actions → Build Battery Lab APKs → Run workflow**. Upon successful compilation, download
-both artifacts (phone and Wear OS APK). Builds require no paid services other than
-GitHub Actions if your account exceeds its included build minutes.
+both artifacts (phone and Wear OS APK). The repository is public, so the build costs nothing.
 
 Alternatively, open this folder as a project in Android Studio with Java 17, Android SDK 37.2,
-and Gradle 9.9.2, and build the `app` and `wear` debug variants. This project intentionally
-omits a Gradle wrapper binary; CI provisions Gradle 9.9.2 directly.
+and Gradle 9.9.4, and build the `app` and `wear` debug variants. This project intentionally
+omits a Gradle wrapper binary; CI provisions Gradle 9.9.4 directly. `tools/quiet-check.sh` runs the same build, tests and lint
+as CI.
 
 Install the `app` APK on the Samsung phone and the `wear` APK on the paired Galaxy Watch8.
 Apps have matching `applicationId` and need matching signing (debug keys from a single
@@ -51,18 +49,20 @@ CI runner are used by both APKs). If separate builders sign each APK using
 separate debug keystores, cross-device Wear Data Layer discovery may fail; use the same
 keystore/signing certificate for both.
 
-The Android app requests `BLUETOOTH_CONNECT` (Nearby devices). On initial launch:
-1. Choose the **already paired** Galaxy Ring from the list (verify its displayed name).
-2. Tap **Read Ring battery now**. Expect a percentage or a diagnostic error.
-3. If unsupported, tap **Enter Ring % manually** to log the reading seen in Samsung's widget.
-4. The phone starts logging automatically. Open the Wear OS app once to start watch logging.
-5. For the Ring, monitoring defaults to **OFF** until explicitly enabled.
+On first launch:
+1. Tap **Connect Samsung's Battery widget** and approve Android's prompt, then label which
+   slot is the Ring and which is the Watch.
+2. Set Battery Lab's battery usage to **Unrestricted** (the app links to the setting).
+3. The phone starts logging by itself. Open the Wear OS app once if you want the Watch's own
+   readings as a cross-check.
+4. Optional, under **Show lab tools**: choose the paired Ring for direct Bluetooth reads
+   (needs `BLUETOOTH_CONNECT`, "Nearby devices"), or enter a Ring % by hand. Ring monitoring
+   over Bluetooth stays **OFF** until you turn it on.
 
 ### How the A/B experiment works
 
 - **Baseline A (12h target):** Ring is worn normally; Battery Lab's periodic ring polling
-  is OFF. It makes only a start-of-test and end-of-test measurement, or accepts the manually
-  entered percentage from Samsung's widget.
+  is OFF. Start and finish readings come from Samsung's widget (or a percentage you enter).
 - **Monitoring B (12h target):** Same Ring and typical wear, comparable starting charge,
   ambient temperature, phone proximity, and overnight/activity conditions. Battery Lab's
   ring polling is ON, with *requested* 15-minute interval.
@@ -131,15 +131,3 @@ Battery Lab reads no GPS position.
   https://developer.android.com/reference/android/os/BatteryManager
 - Android background scheduling:
   https://developer.android.com/develop/background-work/background-tasks/persistent/getting-started/define-work
-
-## Smoke test without Android SDK
-
-```
-kotlinc app/src/main/java/com/batterylab/personal/BatteryMath.kt \
-  app/src/main/java/com/batterylab/personal/RingBatteryProtocol.kt \
-  tools/BatteryMathSmokeTest.kt -include-runtime -d /tmp/battery-lab-tests.jar
-java -jar /tmp/battery-lab-tests.jar
-```
-
-This validates only the numerical engine and a protocol example. It is **not** an Android
-compilation test or a device integration test.

@@ -44,6 +44,28 @@ class DashboardRegressionTest(unittest.TestCase):
                                       ("no_android", "0.0", "")]:
             self.assertIn(f"<td>{status}</td><td>1</td><td>{lab}</td><td>{android}</td>", page)
 
+    def test_removed_notes_and_tests_stay_hidden(self):
+        with contextlib.closing(sqlite3.connect(self.dashboard.FIXED_DB)) as db:
+            db.execute("CREATE TABLE context_journal(time_ms, category, title, deleted_ms)")
+            db.executemany("INSERT INTO context_journal VALUES (?, ?, ?, ?)", [
+                (1_000, "note", "kept note", None), (2_000, "note", "removed note", 3_000)])
+            db.execute("CREATE TABLE experiments(mode, start_ms, start_pct, end_ms, end_pct, abandoned_ms)")
+            db.executemany("INSERT INTO experiments VALUES (?, ?, ?, ?, ?, ?)", [
+                ("baseline", 1_000, 90, 5_000, 80, None), ("monitoring", 2_000, 70, None, None, 3_000)])
+            db.commit()
+        page = self.dashboard.page()
+        self.assertIn("kept note", page)
+        self.assertNotIn("removed note", page)
+        self.assertIn("<td>baseline</td>", page)
+        self.assertNotIn("<td>monitoring</td>", page)
+
+    def test_older_database_without_removal_marks_still_lists_rows(self):
+        with contextlib.closing(sqlite3.connect(self.dashboard.FIXED_DB)) as db:
+            db.execute("CREATE TABLE context_journal(time_ms, category, title)")
+            db.execute("INSERT INTO context_journal VALUES (1000, 'note', 'old schema note')")
+            db.commit()
+        self.assertIn("old schema note", self.dashboard.page())
+
     def test_connection_closes_on_success_and_exception(self):
         connect = sqlite3.connect
         connections = []

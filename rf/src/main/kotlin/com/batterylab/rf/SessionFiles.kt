@@ -68,8 +68,6 @@ object EventType {
     const val SESSION = "session"
     const val STATUS = "status"
     const val MARKER = "marker"
-    const val PERMISSION = "permission"
-    const val DROPPED = "dropped"
     const val NOTE = "note"
 }
 
@@ -208,7 +206,6 @@ class SessionWriter(val dir: File, initialProps: Map<String, String>, private va
         emittersBytes += bytes.size
     }
 
-    /** Appends one obs row. Returns false, writing nothing, when the size limit would be passed. */
     /** The CSV row [o] would take as the stream's next row. */
     private fun obsLine(st: StreamState, o: Obs): ByteArray = Csv.line(st.columns.map { col ->
         when (col) {
@@ -222,6 +219,7 @@ class SessionWriter(val dir: File, initialProps: Map<String, String>, private va
         }
     }).toByteArray(Charsets.UTF_8)
 
+    /** Appends one obs row. Returns false, writing nothing, when the size limit would be passed. */
     fun writeObs(streamId: String, o: Obs): Boolean {
         val st = streams[streamId] ?: return true
         val line = obsLine(st, o)
@@ -436,21 +434,22 @@ class SessionStore(val root: File) {
         return evicted
     }
 
-    /** Marks every unfinished folder except [activeId] as interrupted. Keeps them. */
-    fun markInterrupted(activeId: String?): Int {
+    /** Marks unfinished folders from an earlier process as interrupted. Keeps them. */
+    fun markInterrupted(): Int {
         var n = 0
         for (id in ids()) {
-            if (id == activeId) continue
-            val f = File(dir(id), FileNames.PROPERTIES)
-            if (!f.isFile) continue
-            val props = try { Props.parse(f.readText(Charsets.UTF_8)) } catch (_: Exception) { continue }
-            if (props[Keys.STATE] == Keys.STATE_RECORDING) {
-                updateProperties(dir(id)) {
-                    it[Keys.STATE] = Keys.STATE_INTERRUPTED
-                    it[Keys.STOP_REASON] = StopReason.INTERRUPTED
+            try {
+                val f = File(dir(id), FileNames.PROPERTIES)
+                if (!f.isFile) continue
+                val props = Props.parse(f.readText(Charsets.UTF_8))
+                if (props[Keys.STATE] == Keys.STATE_RECORDING) {
+                    updateProperties(dir(id)) {
+                        it[Keys.STATE] = Keys.STATE_INTERRUPTED
+                        it[Keys.STOP_REASON] = StopReason.INTERRUPTED
+                    }
+                    n++
                 }
-                n++
-            }
+            } catch (_: Exception) { } // A broken or unwritable folder must not block the others.
         }
         return n
     }
@@ -460,15 +459,11 @@ class SessionStore(val root: File) {
         return dir(id).deleteRecursively()
     }
 
-    /**
-     * Deletes every session but the active one, then destroys the install key of R17 and with it
-     * every pin, so later keys match nothing from before.
-     */
     private val staleKeysFile = File(root, "stale_keys_session")
 
     /**
-     * Delete all. A session still recording keeps device keys made with the old install key, so
-     * that session is remembered and its devices cannot be pinned (a pin would never match again).
+     * Deletes every session but the active one and destroys the install key and pins. A session
+     * still recording keeps its old device keys, so its devices cannot be pinned.
      */
     fun deleteAll(activeId: String?) {
         ids().filter { it != activeId }.forEach { dir(it).deleteRecursively() }

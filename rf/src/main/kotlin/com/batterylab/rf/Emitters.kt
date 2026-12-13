@@ -145,7 +145,7 @@ object Names {
 /** One device on the list (R31). [key] is for pinning and is never shown. */
 data class DeviceView(
     val number: Int, val kind: String, val key: String, val alias: String?, val name: String?,
-    val band: String?, val rows: Long, val bestDbm: Int?, val lastDbm: Int?, val lastNs: Long,
+    val band: String?, val rows: Long, val bestDbm: Int?,
 )
 
 /**
@@ -229,8 +229,6 @@ class EmitterTable(installKey: InstallKey, val named: Boolean, val cap: Int = MA
         return if (line.toByteArray(Charsets.UTF_8).size > LINE_MAX) Csv.line(cells(""), setOf(NAME_COLUMN)) else line
     }
 
-    fun csv(): String = snapshot().first
-
     /** The whole file and the number of devices in it. */
     fun snapshot(): Pair<String, Int> = synchronized(lock) {
         val sb = StringBuilder(Csv.line(COLUMNS))
@@ -250,12 +248,13 @@ class EmitterTable(installKey: InstallKey, val named: Boolean, val cap: Int = MA
     }
 
     fun devices(): List<DeviceView> = synchronized(lock) {
-        ordered.map { DeviceView(it.number, it.kind, it.key, it.alias, it.name, it.band, it.rows, it.best, it.last, it.lastNs) }
+        ordered.map { DeviceView(it.number, it.kind, it.key, it.alias, it.name, it.band, it.rows, it.best) }
     }
 
-    /** Session end: addresses and the key leave memory. */
+    /** Session end: discard addresses, device metadata and keys. */
     fun clear() = synchronized(lock) {
         byAddress.clear()
+        ordered.clear()
         mac = null
     }
 }
@@ -281,8 +280,7 @@ object EmitterFile {
             DeviceView(n, t.cell(r, "kind") ?: "", t.cell(r, "key") ?: "",
                 t.cell(r, "alias")?.ifEmpty { null }, t.cell(r, "name")?.let { FreeText.decode(it) }?.ifEmpty { null },
                 t.cell(r, "band")?.ifEmpty { null }, t.cell(r, "rows")?.toLongOrNull() ?: 0,
-                t.cell(r, "best_dbm")?.toIntOrNull(), t.cell(r, "last_dbm")?.toIntOrNull(),
-                t.cell(r, "last_boot_ns")?.toLongOrNull() ?: 0)
+                t.cell(r, "best_dbm")?.toIntOrNull())
         }
     }
 }

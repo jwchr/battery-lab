@@ -19,22 +19,22 @@ sealed class ImportResult {
 }
 
 /**
- * Export and import of one session as a zip (R16). The app hands in the streams from the system
- * save and open dialogs; there is no share sheet, file provider or storage permission.
+ * Export and import of one session as a zip (R16). Copies to and from document providers
+ * belong to the caller.
  */
 object SessionArchive {
     const val MAX_ARCHIVE_BYTES = 64L * 1024 * 1024
     const val MAX_ENTRIES = 64
-    const val MAX_ENTRY_BYTES = 32L * 1024 * 1024
-    const val MAX_TOTAL_BYTES = 64L * 1024 * 1024
+    const val MAX_ENTRY_BYTES = 24L * 1024 * 1024
+    const val MAX_TOTAL_BYTES = 32L * 1024 * 1024
+    const val TOO_LARGE_TO_OPEN = "This session is too large to open on this phone."
 
     private class Reject(val reason: String) : Exception(reason)
 
     /**
      * Writes every allowlisted file of the session as one flat zip. A session with a device table
      * (R17) leaves the phone without keys: devices are renumbered from 1 in first-seen order, the
-     * key column is dropped, and names are kept only when [includeNames] is set. Every other file
-     * is copied unchanged.
+     * key column is dropped, and names and aliases are kept only when [includeNames] is set.
      */
     fun export(dir: File, out: OutputStream, includeNames: Boolean = false) {
         val files = dir.listFiles()?.filter { it.isFile && FileNames.allowed(it.name) }?.sortedBy { it.name } ?: emptyList()
@@ -43,11 +43,12 @@ object SessionArchive {
         ZipOutputStream(out).use { zip ->
             for (f in files) {
                 zip.putNextEntry(ZipEntry(f.name))
+                val blankAliases = !includeNames && f.name == FileNames.obs("ble_scan")
                 when {
                     emitters != null && renumber != null && f.name == FileNames.EMITTERS ->
                         writeEmitters(emitters, renumber, includeNames, zip)
-                    renumber != null && FileNames.streamOfObs(f.name) != null ->
-                        writeObservations(f, renumber, zip)
+                    blankAliases || (renumber != null && FileNames.streamOfObs(f.name) != null) ->
+                        writeObservations(f, renumber, blankAliases, zip)
                     renumber != null && !includeNames && f.name == FileNames.PROPERTIES -> {
                         val props = Props.parse(f.readText(Charsets.UTF_8))
                         props[Keys.IDENTIFIER_MODE] = Keys.MODE_NONE
@@ -86,7 +87,11 @@ object SessionArchive {
         for (r in rows) {
             val cells = keep.map { i ->
                 val v = r.getOrElse(i) { "" }
-                if (t.header[i] == "emitter") renumber.getValue(num(v)!!) else v
+                when (t.header[i]) {
+                    "emitter" -> renumber.getValue(num(v)!!)
+                    "alias" -> if (includeNames) v else ""
+                    else -> v
+                }
             }
             writer.write(Csv.line(cells, if (nameCol >= 0) setOf(nameCol) else emptySet()))
         }
@@ -95,16 +100,21 @@ object SessionArchive {
     }
 
     /** Emitter 0 (the stream's own device) stays 0; a number with no device becomes empty. */
-    private fun writeObservations(file: File, renumber: Map<String, String>, out: OutputStream) {
+    private fun writeObservations(file: File, renumber: Map<String, String>?, blankAliases: Boolean, out: OutputStream) {
         val writer = out.writer(Charsets.UTF_8).buffered()
         PushbackReader(file.bufferedReader(Charsets.UTF_8), 1).use { reader ->
             val header = nextCsvRecord(reader) ?: emptyList()
             val col = header.indexOf("emitter")
+            val aliasCol = if (blankAliases) header.indexOf("alias") else -1
             writer.write(Csv.line(header))
             while (true) {
                 val row = nextCsvRecord(reader) ?: break
                 val cells = row.mapIndexed { i, v ->
-                    if (i == col && num(v) != "0" && v.isNotEmpty()) renumber[num(v)] ?: "" else v
+                    when {
+                        i == aliasCol -> ""
+                        i == col && renumber != null && num(v) != "0" && v.isNotEmpty() -> renumber[num(v)] ?: ""
+                        else -> v
+                    }
                 }
                 writer.write(Csv.line(cells))
             }
@@ -158,21 +168,34 @@ object SessionArchive {
         }
     }
 
-    /**
-     * Copies the zip to a temporary file, checks every rule, unpacks it into a new staging folder,
-     * and only then renames that folder into rf/sessions/ under a new id, marked imported. On any
-     * failure the temporary file and the staging folder are deleted and one reason is returned.
-     */
-    /** [activeId] is read when old sessions are removed, so a recording in progress is never one of them. */
+    /** Copies the stream into staging before validating and importing it. */
     fun import(input: InputStream, store: SessionStore, wallMs: Long,
-               maxArchiveBytes: Long = MAX_ARCHIVE_BYTES, activeId: () -> String? = { null }): ImportResult {
-        store.stagingDir.mkdirs()
-        val tag = System.nanoTime().toString()
-        val tmp = File(store.stagingDir, "import-$tag.zip")
-        val folder = File(store.stagingDir, "session-$tag")
+               maxArchiveBytes: Long = MAX_ARCHIVE_BYTES, activeId: () -> String? = { null }): ImportResult =
+        importZip(store, wallMs, activeId) { staging ->
+            File.createTempFile("import-", ".zip", staging).also { copyZip(input, it, maxArchiveBytes) }
+        }
+
+    /** Imports a local copy, leaving its cleanup to the caller. */
+    fun import(file: File, store: SessionStore, wallMs: Long, activeId: () -> String? = { null }): ImportResult =
+        importZip(store, wallMs, activeId) {
+            if (file.length() > MAX_ARCHIVE_BYTES) throw Reject("The file is larger than 64 MB")
+            file
+        }
+
+    /**
+     * Removes leftovers from an interrupted import, then validates and unpacks the zip in staging.
+     * Only a validated folder is moved into sessions. [activeId] is read before retention so a
+     * recording in progress is kept. Imports share the staging folder and run one at a time.
+     */
+    @Synchronized
+    private fun importZip(store: SessionStore, wallMs: Long, activeId: () -> String?,
+                          source: (File) -> File): ImportResult {
+        val staging = store.stagingDir
         try {
-            copyLimited(input, tmp, maxArchiveBytes)
-            unpack(tmp, folder)
+            if (!staging.deleteRecursively() || !staging.mkdirs()) throw Reject("Could not prepare the staging folder")
+            val zip = source(staging)
+            val folder = File(staging, "session")
+            unpack(zip, folder)
             if (!File(folder, FileNames.PROPERTIES).isFile) throw Reject("The file has no session.properties")
             try { SessionReader.read(folder) } catch (e: RfFormatException) { throw Reject(e.message ?: "The session does not parse") }
             val id = store.newId(wallMs)
@@ -186,16 +209,17 @@ object SessionArchive {
             return ImportResult.Imported(id)
         } catch (e: Reject) {
             return ImportResult.Rejected(e.reason)
+        } catch (_: OutOfMemoryError) {
+            return ImportResult.Rejected(TOO_LARGE_TO_OPEN)
         } catch (e: Exception) {
             return ImportResult.Rejected("The file could not be read (${e.javaClass.simpleName})")
         } finally {
-            tmp.delete()
-            if (folder.exists()) folder.deleteRecursively()
-            store.stagingDir.delete() // only succeeds when empty
+            staging.deleteRecursively()
         }
     }
 
-    private fun copyLimited(input: InputStream, to: File, max: Long) {
+    /** Copies the archive without letting a provider fill the cache with an oversized download. */
+    fun copyZip(input: InputStream, to: File, max: Long = MAX_ARCHIVE_BYTES) {
         val buf = ByteArray(64 * 1024)
         var total = 0L
         FileOutputStream(to).use { out ->
@@ -231,8 +255,8 @@ object SessionArchive {
                             if (n < 0) break
                             entryBytes += n
                             total += n
-                            if (entryBytes > MAX_ENTRY_BYTES) throw Reject("An entry is larger than 32 MB")
-                            if (total > MAX_TOTAL_BYTES) throw Reject("The entries add up to more than 64 MB")
+                            if (entryBytes > MAX_ENTRY_BYTES) throw Reject("An entry is larger than 24 MB")
+                            if (total > MAX_TOTAL_BYTES) throw Reject("The entries add up to more than 32 MB")
                             out.write(buf, 0, n)
                         }
                     }

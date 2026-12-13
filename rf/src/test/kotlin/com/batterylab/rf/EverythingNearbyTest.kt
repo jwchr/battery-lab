@@ -37,14 +37,14 @@ class FakeWifiPort(private val sch: FakeScheduler) : WifiScanPort {
 class EverythingNearbyTest {
     private val macPattern = Regex("""(?i)\b[0-9a-f]{2}([:-])[0-9a-f]{2}(\1[0-9a-f]{2}){4}\b""")
 
-    private fun ap(i: Int, sch: FakeScheduler, level: Int = -60, freq: Int = 2_437, ts: Long = sch.now - 1_000_000) =
+    private fun ap(i: Int, sch: FakeScheduler, level: Int = -60, freq: Int = 2_437, ts: Long = sch.now) =
         WifiHit(fakeAddress(0x500 + i), "Net$i", level, freq, ts)
 
     private fun wifi(configure: FakeWifiPort.() -> Unit = {}): Triple<WifiScanStream, FakeWifiPort, Pair<FakeScheduler, RecordingSink>> {
         val sch = FakeScheduler()
         val port = FakeWifiPort(sch).apply(configure)
         val table = EmitterTable(InstallKey(File(newRoot(), "install.key")), named = true)
-        val s = WifiScanStream(port, sch, table)
+        val s = WifiScanStream(port, sch, table, WifiScanPacing())
         val sink = RecordingSink()
         s.start(sink)
         return Triple(s, port, sch to sink)
@@ -64,6 +64,41 @@ class EverythingNearbyTest {
         // Never more than four requests in any two minutes.
         for (t in port.requestTimes) assertTrue(port.requestTimes.count { it >= t && it < t + 120_000_000_000L } <= 4)
         s.stop()
+    }
+
+    @Test fun aNewSessionWaitsOutThePreviousSessionsScanGap() {
+        val sch = FakeScheduler()
+        val clockStart = sch.now
+        val key = InstallKey(File(newRoot(), "install.key"))
+        val pacing = WifiScanPacing()
+        val firstPort = FakeWifiPort(sch).apply { accept = false }
+        WifiScanStream(firstPort, sch, EmitterTable(key, named = false), pacing).apply {
+            start(RecordingSink())
+            stop()
+        }
+        assertEquals(listOf(clockStart), firstPort.requestTimes)
+        sch.advance(5 * SEC)
+        val secondPort = FakeWifiPort(sch)
+        val second = WifiScanStream(secondPort, sch, EmitterTable(key, named = false), pacing)
+        try {
+            second.start(RecordingSink())
+            sch.advance(26 * SEC - 1)
+            assertTrue(secondPort.requestTimes.isEmpty())
+            sch.advance(1)
+            assertEquals(listOf(clockStart + 31 * SEC), secondPort.requestTimes)
+        } finally { second.stop() }
+    }
+
+    @Test fun scanResultsFromBeforeTheSessionAreSkipped() {
+        val (stream, port, p) = wifi()
+        val (sch, sink) = p
+        val start = sch.now
+        sch.advance(SEC)
+        port.batch = listOf(ap(1, sch, ts = start - 1), ap(2, sch, ts = start), ap(3, sch))
+        port.listener!!(true)
+        assertEquals(listOf(start, sch.now), sink.rows.map { it.tBootNs })
+        assertEquals(listOf(1, 2), sink.rows.map { it.emitter })
+        stream.stop()
     }
 
     @Test fun aRefusedRequestIsStoredAsAnEventAndAnExceptionToo() {
@@ -164,7 +199,7 @@ class EverythingNearbyTest {
         val port = FakeWifiPort(sch)
         val table = EmitterTable(c.store.installKey, named = true)
         c.start(StartRequest(Scope.EVERYTHING_NEARBY, Provenance.LIVE, 60, emitters = table,
-            streams = { listOf(WifiScanStream(port, it, table)) }))
+            streams = { listOf(WifiScanStream(port, it, table, WifiScanPacing())) }))
         sch.advanceSeconds(2.0)
         c.screenStopped(changingConfigurations = false)
         val t0 = System.nanoTime()
@@ -191,7 +226,7 @@ class EverythingNearbyTest {
         val table = EmitterTable(c.store.installKey, named, cap)
         val r = c.start(StartRequest(Scope.EVERYTHING_NEARBY, Provenance.LIVE, seconds, emitters = table, streams = { s ->
             val h = BleScanHub(ble, s, aliasOf(c.store), emitters = table)
-            listOf(h.scanStream, h.othersStream, WifiScanStream(wifi, s, table))
+            listOf(h.scanStream, h.othersStream, WifiScanStream(wifi, s, table, WifiScanPacing()))
         })) as StartResult.Started
         return Nearby(c, sch, r.id, ble, wifi)
     }
@@ -301,6 +336,41 @@ class EverythingNearbyTest {
         assertEquals(listOf("1", "2"), e.rows.map { e.cell(it, "emitter") })
         val ob = Csv.parse(zip.getValue(FileNames.obs("ble_scan")))
         assertEquals(setOf("1", "2", ""), ob.rows.map { ob.cell(it, "emitter") }.toSet())
+    }
+
+    @Test fun exportKeepsAliasesOnlyWhenNamesAreIncluded() {
+        val alias = "test tag"
+        val fixture = nearby(aliasOf = { { if (it == TARGET) alias else null } }).also { it.play() }
+        val ble = FileNames.obs("ble_scan")
+        fun aliases(files: Map<String, String>, name: String): Set<String> {
+            val table = Csv.parse(files.getValue(name))
+            assertTrue(table.has("alias"))
+            return table.rows.mapNotNull { table.cell(it, "alias")?.takeIf(String::isNotEmpty) }.toSet()
+        }
+        fun export(names: Boolean) = unzip(ByteArrayOutputStream()
+            .also { SessionArchive.export(fixture.dir, it, names) }.toByteArray())
+        val anonymous = export(false)
+        val named = export(true)
+        for (name in listOf(FileNames.EMITTERS, ble)) {
+            assertEquals(emptySet<String>(), aliases(anonymous, name))
+            assertEquals(setOf(alias), aliases(named, name))
+        }
+        // A My devices session has scan rows with aliases but no device table.
+        assertTrue(File(fixture.dir, FileNames.EMITTERS).delete())
+        assertEquals(emptySet<String>(), aliases(export(false), ble))
+        assertEquals(setOf(alias), aliases(export(true), ble))
+    }
+
+    @Test fun clearingEmittersDropsDeviceMetadataAndDisablesRecording() {
+        val table = EmitterTable(InstallKey(File(newRoot(), "install.key")), named = true)
+        val address = fakeAddress(1)
+        table.see(EmitterTable.BLE, address, -61, SEC, 1, name = "Test device", alias = "test tag")
+        assertEquals(1, table.devices().size)
+        table.clear()
+        assertEquals(0, table.size)
+        assertTrue(table.devices().isEmpty())
+        assertEquals(Csv.line(EmitterTable.COLUMNS) to 0, table.snapshot())
+        assertNull(table.see(EmitterTable.BLE, address, -60, 2 * SEC, 2))
     }
 
     @Test fun anExportOfASessionWithoutDevicesIsUnchanged() {

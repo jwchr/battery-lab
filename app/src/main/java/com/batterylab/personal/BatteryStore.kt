@@ -92,7 +92,8 @@ data class Experiment(
     val startMs: Long,
     val startPct: Int,
     val endMs: Long?,
-    val endPct: Int?
+    val endPct: Int?,
+    val abandonedMs: Long? = null
 )
 
 /** A note about something that changed: an update, a new charger, a setting. */
@@ -104,7 +105,8 @@ data class JournalEntry(
     val device: String,
     val category: String,
     val title: String,
-    val detailsJson: String?
+    val detailsJson: String?,
+    val deletedMs: Long? = null
 )
 
 /** What one field on one device can do, as last checked. */
@@ -148,7 +150,7 @@ data class Forecast(
  * writes overlap.
  */
 class BatteryStore private constructor(context: Context) :
-    SQLiteOpenHelper(context.applicationContext, "battery_lab.db", null, 7) {
+    SQLiteOpenHelper(context.applicationContext, "battery_lab.db", null, 8) {
     init { setWriteAheadLoggingEnabled(true) }
 
     /** Shared for the life of the process; callers may still call close(), which does nothing. */
@@ -171,21 +173,24 @@ class BatteryStore private constructor(context: Context) :
 
     internal data class StatsVersion(val readingId: Long, val forecastCount: Long, val forecastEdits: Long,
                                      val journalId: Long, val journalCount: Long, val probeId: Long, val capabilityTime: Long,
-                                     val readingCount: Long = 0, val probeCount: Long = 0)
+                                     val readingCount: Long = 0, val probeCount: Long = 0,
+                                     val abandonedCount: Long = 0, val deletedCount: Long = 0)
 
     /** Read only scalar markers. Forecasts can also change in place when scored. */
     internal fun statsVersion(): StatsVersion {
         val edits = forecastEdits.get()
         return readableDatabase.rawQuery("""
             SELECT (SELECT MAX(id) FROM readings), (SELECT COUNT(*) FROM forecasts),
-                   (SELECT MAX(id) FROM context_journal), (SELECT COUNT(*) FROM context_journal),
+                   (SELECT MAX(id) FROM context_journal WHERE deleted_ms IS NULL),
+                   (SELECT COUNT(*) FROM context_journal WHERE deleted_ms IS NULL),
                    (SELECT MAX(id) FROM probe_events), (SELECT MAX(checked_time_ms) FROM capability_probes),
-                   (SELECT COUNT(*) FROM readings), (SELECT COUNT(*) FROM probe_events)
+                   (SELECT COUNT(*) FROM readings), (SELECT COUNT(*) FROM probe_events),
+                   (SELECT COUNT(abandoned_ms) FROM experiments), (SELECT COUNT(deleted_ms) FROM context_journal)
         """.trimIndent(), null).use { c ->
             check(c.moveToFirst())
             // Counts as well as newest ids: a delete or prune leaves the newest id unchanged.
             StatsVersion(c.getLong(0), c.getLong(1), edits, c.getLong(2), c.getLong(3), c.getLong(4), c.getLong(5),
-                c.getLong(6), c.getLong(7))
+                c.getLong(6), c.getLong(7), c.getLong(8), c.getLong(9))
         }
     }
 
@@ -206,6 +211,7 @@ class BatteryStore private constructor(context: Context) :
             device TEXT NOT NULL, message TEXT NOT NULL)""")
         createV6Tables(db)
         createV7Indexes(db)
+        addV8Columns(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -230,6 +236,12 @@ class BatteryStore private constructor(context: Context) :
             createV6Tables(db)
         }
         if (oldVersion < 7) createV7Indexes(db)
+        if (oldVersion < 8) addV8Columns(db)
+    }
+
+    private fun addV8Columns(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE experiments ADD COLUMN abandoned_ms INTEGER")
+        db.execSQL("ALTER TABLE context_journal ADD COLUMN deleted_ms INTEGER")
     }
 
     /**
@@ -483,7 +495,7 @@ class BatteryStore private constructor(context: Context) :
         check(exp.device == reading.device) { "Select the same Ring as when the test began" }
         return writableDatabase.update("experiments", ContentValues().apply {
             put("end_ms", reading.timeMs); put("end_pct", reading.percent)
-        }, "id=? AND end_ms IS NULL", arrayOf(id.toString())) == 1
+        }, "id=? AND end_ms IS NULL AND abandoned_ms IS NULL", arrayOf(id.toString())) == 1
     }
 
     /**
@@ -492,15 +504,23 @@ class BatteryStore private constructor(context: Context) :
      * or blocks the caller's cleanup.
      */
     fun abandonExperiment(id: Long, reason: String): Boolean {
-        val deleted = writableDatabase.delete("experiments", "id=? AND end_ms IS NULL", arrayOf(id.toString())) == 1
-        if (deleted) try { logProbe("experiment", "Test abandoned: $reason") } catch (_: Exception) {}
-        return deleted
+        val changed = markExperimentAbandoned(writableDatabase, id, System.currentTimeMillis())
+        if (changed) try { logProbe("experiment", "Test abandoned: $reason") } catch (_: Exception) {}
+        return changed
     }
 
-    /** The newest unfinished test, however many finished ones came after it. */
+    private fun markExperimentAbandoned(db: SQLiteDatabase, id: Long, timeMs: Long): Boolean =
+        db.update("experiments", ContentValues().apply { put("abandoned_ms", timeMs) },
+            "id=? AND end_ms IS NULL AND abandoned_ms IS NULL", arrayOf(id.toString())) == 1
+
+    /** The newest running test, however many finished or abandoned ones came after it. */
     fun activeExperiment(): Experiment? = experiments(1, "end_ms IS NULL").firstOrNull()
 
-    fun experiments(limit: Int = 100, where: String? = null): List<Experiment> {
+    fun experiments(limit: Int = 100, where: String? = null): List<Experiment> =
+        queryExperiments(limit, if (where == null) "abandoned_ms IS NULL" else "($where) AND abandoned_ms IS NULL")
+
+    // Backups and restore deduplication also need the rows hidden from normal reads.
+    private fun queryExperiments(limit: Int, where: String?): List<Experiment> {
         val result = mutableListOf<Experiment>()
         readableDatabase.query("experiments", null, where, null, null, null,
             "start_ms DESC", limit.toString()).use { c ->
@@ -518,7 +538,7 @@ class BatteryStore private constructor(context: Context) :
                     c.getString(c.getColumnIndexOrThrow("mode")),
                     c.getLong(c.getColumnIndexOrThrow("start_ms")),
                     c.getInt(c.getColumnIndexOrThrow("start_pct")),
-                    nullableLong("end_ms"), nullableInt("end_pct"))
+                    nullableLong("end_ms"), nullableInt("end_pct"), nullableLong("abandoned_ms"))
             }
         }
         return result
@@ -564,23 +584,31 @@ class BatteryStore private constructor(context: Context) :
         })
     }
 
-    fun journal(limit: Int = 500): List<JournalEntry> {
+    fun journal(limit: Int = 500): List<JournalEntry> = queryJournal(limit, "deleted_ms IS NULL")
+
+    private fun queryJournal(limit: Int, where: String?): List<JournalEntry> {
         val out = mutableListOf<JournalEntry>()
-        readableDatabase.query("context_journal", null, null, null, null, null, "time_ms DESC", limit.toString()).use { c ->
+        readableDatabase.query("context_journal", null, where, null, null, null, "time_ms DESC", limit.toString()).use { c ->
             while (c.moveToNext()) {
                 val ws = c.getColumnIndexOrThrow("window_start_ms")
                 val dj = c.getColumnIndexOrThrow("details_json")
+                val deleted = c.getColumnIndexOrThrow("deleted_ms")
                 out += JournalEntry(c.getLong(c.getColumnIndexOrThrow("id")), c.getLong(c.getColumnIndexOrThrow("time_ms")),
                     if (c.isNull(ws)) null else c.getLong(ws), c.getString(c.getColumnIndexOrThrow("device")),
                     c.getString(c.getColumnIndexOrThrow("category")), c.getString(c.getColumnIndexOrThrow("title")),
-                    if (c.isNull(dj)) null else c.getString(dj))
+                    if (c.isNull(dj)) null else c.getString(dj), if (c.isNull(deleted)) null else c.getLong(deleted))
             }
         }
         return out
     }
 
     fun deleteJournal(id: Long) {
-        writableDatabase.delete("context_journal", "id=?", arrayOf(id.toString()))
+        markJournalDeleted(writableDatabase, id, System.currentTimeMillis())
+    }
+
+    private fun markJournalDeleted(db: SQLiteDatabase, id: Long, timeMs: Long) {
+        db.update("context_journal", ContentValues().apply { put("deleted_ms", timeMs) },
+            "id=? AND deleted_ms IS NULL", arrayOf(id.toString()))
     }
 
     // ---- capability probes ---------------------------------------------------------------
@@ -684,9 +712,7 @@ class BatteryStore private constructor(context: Context) :
         val iso = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
         fun utc(ms: Long) = iso.format(Date(ms))
         out.write(EXPORT_COLUMNS.joinToString(",") + "\n")
-        // Audit columns go last so tools that read the original columns by position still work;
-        // the journal and forecast columns come after them.
-        val blanks = List(DETAIL_COLUMNS.size) { "" }
+        // Audit, context and removal columns follow the original columns.
         val contextBlanks = List(ContextRows.COLUMNS.size) { "" }
         // Paged by row id (the order readings were saved, which is nearly time order). One cursor
         // sorted by time had no index to use, and Android re-runs a cursor's query each time its
@@ -716,22 +742,18 @@ class BatteryStore private constructor(context: Context) :
                     }).plus(contextBlanks).joinToString(",") + "\n")
             }
         }
-        for (e in experiments(Int.MAX_VALUE).reversed()) {
-            val rate = BatteryMath.experimentDrain(e.startMs, e.endMs, e.startPct, e.endPct)
-            out.write(listOf("experiment", csv(e.device), csv(e.mode), utc(e.startMs),
-                e.startPct.toString(), "", "", "", "", e.endMs?.let(::utc) ?: "",
-                e.endPct?.toString() ?: "", rate?.toString() ?: "").plus(blanks).plus(contextBlanks).joinToString(",") + "\n")
-            Unit
-        }
-        for (e in journal(Int.MAX_VALUE).reversed()) out.write(ContextRows.line(EXPORT_COLUMNS, ContextRows.journalFields(e, ::utc)) + "\n")
+        for (e in queryExperiments(Int.MAX_VALUE, null).reversed())
+            out.write(ContextRows.line(EXPORT_COLUMNS, ContextRows.experimentFields(e, ::utc)) + "\n")
+        for (e in queryJournal(Int.MAX_VALUE, null).reversed())
+            out.write(ContextRows.line(EXPORT_COLUMNS, ContextRows.journalFields(e, ::utc)) + "\n")
         for (f in forecasts()) out.write(ContextRows.line(EXPORT_COLUMNS, ContextRows.forecastFields(f, ::utc)) + "\n")
     }
 
     /**
      * Reads an export made by [exportCsv] (any version, columns matched by name) and inserts the
-     * readings, experiments, journal entries and forecasts that aren't already here. Nothing
-     * existing is changed or removed. Exports made before journal and forecast rows existed
-     * import as before. Returns (readings added, experiments added).
+     * readings, experiments, journal entries and forecasts that aren't already here. A newer
+     * backup can finish a running test or carry a removal forward onto an existing row.
+     * Returns (readings added, experiments added or completed).
      */
     fun importCsv(input: Reader): Pair<Int, Int> = importCsv(input) {}
 
@@ -748,8 +770,8 @@ class BatteryStore private constructor(context: Context) :
         val col = head.withIndex().associate { (i, n) -> n to i }
         require("kind" in col && "timestamp_utc" in col && "percentage" in col) { "Not a Battery Lab export" }
         val existing = ReadingImportDedupe()
-        val existingExp = experiments(Int.MAX_VALUE).associateBy { "${it.device}|${it.mode}|${it.startMs}" }.toMutableMap()
-        val existingJournal = journal(Int.MAX_VALUE).mapTo(HashSet(), ContextRows::journalKey)
+        val existingExp = HashMap<String, Experiment>()
+        val existingJournal = HashMap<String, JournalEntry>()
         val existingForecasts = forecasts().mapTo(HashSet(), ContextRows::forecastKey)
         var added = 0; var addedExp = 0; var skippedRunning = 0; var skippedDamaged = 0
         // New running tests are added after the import, under the test lock (see below).
@@ -764,9 +786,22 @@ class BatteryStore private constructor(context: Context) :
                 while (c.moveToNext()) existing.includeCommitted(c.getLong(0), c.getString(1), c.getString(2), c.getLong(3))
             }
         }
+        fun refreshExperimentAndJournalKeys() {
+            // A restarted test can reuse the same reading and key. If a matching mark already
+            // exists, applying it again must not hide a different row with the same key.
+            for (e in queryExperiments(Int.MAX_VALUE, null)) {
+                val key = ExperimentEndpoint.importKey(e)
+                if (existingExp[key]?.abandonedMs == null) existingExp[key] = e
+            }
+            for (e in queryJournal(Int.MAX_VALUE, null)) {
+                val key = ContextRows.journalKey(e)
+                if (existingJournal[key]?.deletedMs == null) existingJournal[key] = e
+            }
+        }
         db.beginTransaction()
         try {
             refreshReadings()
+            refreshExperimentAndJournalKeys()
             while (true) {
                 val line = CsvCodec.readRecord(lines) ?: break
                 if (line.isBlank()) continue
@@ -778,12 +813,22 @@ class BatteryStore private constructor(context: Context) :
                 when (get("kind")) {
                     "journal" -> {
                         val e = ContextRows.journal(::get, parseTime)?.copy(device = device) ?: continue
-                        if (!existingJournal.add(ContextRows.journalKey(e))) continue
-                        db.insertOrThrow("context_journal", null, ContentValues().apply {
+                        val key = ContextRows.journalKey(e)
+                        val known = existingJournal[key]
+                        if (known != null) {
+                            ContextRows.markToApply(known.deletedMs, e.deletedMs)?.let { mark ->
+                                markJournalDeleted(db, known.id, mark)
+                                existingJournal[key] = known.copy(deletedMs = mark)
+                            }
+                            continue
+                        }
+                        val id = db.insertOrThrow("context_journal", null, ContentValues().apply {
                             put("time_ms", e.timeMs); e.windowStartMs?.let { put("window_start_ms", it) }
                             put("device", e.device); put("category", e.category); put("title", e.title)
                             e.detailsJson?.let { put("details_json", it) }
+                            e.deletedMs?.let { put("deleted_ms", it) }
                         })
+                        existingJournal[key] = e.copy(id = id)
                         continue
                     }
                     "forecast" -> {
@@ -827,6 +872,7 @@ class BatteryStore private constructor(context: Context) :
                             afterChunkCommit()
                             db.beginTransaction()
                             refreshReadings()
+                            refreshExperimentAndJournalKeys()
                         }
                     }
                     "experiment" -> {
@@ -835,17 +881,19 @@ class BatteryStore private constructor(context: Context) :
                         val pctRaw = get("end_percentage")
                         val endMs = endRaw?.let(parseTime)
                         val endPct = pctRaw?.toIntOrNull()?.takeIf { it in 0..100 }
-                        val known = existingExp["$device|$mode|$time"]
+                        val key = ExperimentEndpoint.importKey(device, mode, time)
+                        val abandonedMs = if (endMs == null) get("abandoned_utc")?.let { parseTime(it) ?: continue } else null
+                        val known = existingExp[key]
                         if (known != null) {
                             // A later backup can finish a test that was restored while still running.
-                            if (ExperimentEndpoint.importCompletes(known.endMs, time, endMs, endPct)) {
+                            val mark = ExperimentEndpoint.abandonmentToApply(known, abandonedMs)
+                            if (mark != null && markExperimentAbandoned(db, known.id, mark)) {
+                                existingExp[key] = known.copy(abandonedMs = mark)
+                            } else if (known.abandonedMs == null && ExperimentEndpoint.importCompletes(known.endMs, time, endMs, endPct)) {
                                 val changed = db.update("experiments", ContentValues().apply { put("end_ms", endMs); put("end_pct", endPct) },
-                                    "id = ? AND end_ms IS NULL", arrayOf(known.id.toString()))
-                                // 0 rows means the test was finished here during the restore: that end
-                                // stays, and the restore didn't complete anything (Neon deep review,
-                                // Nov 26, 2026, 2.P2b-1).
+                                    "id=? AND end_ms IS NULL AND abandoned_ms IS NULL", arrayOf(known.id.toString()))
                                 if (changed > 0) {
-                                    existingExp["$device|$mode|$time"] = known.copy(endMs = endMs, endPct = endPct); addedExp++
+                                    existingExp[key] = known.copy(endMs = endMs, endPct = endPct); addedExp++
                                 }
                             }
                             continue
@@ -855,10 +903,11 @@ class BatteryStore private constructor(context: Context) :
                             put("device", device); put("mode", mode); put("start_ms", time); put("start_pct", pct)
                             endMs?.let { put("end_ms", it) }
                             endPct?.let { put("end_pct", it) }
+                            abandonedMs?.let { put("abandoned_ms", it) }
                         }
-                        if (endMs == null) { running["$device|$mode|$time"] = values; continue }
+                        if (endMs == null && abandonedMs == null) { running[key] = values; continue }
                         val id = db.insertOrThrow("experiments", null, values); addedExp++
-                        existingExp["$device|$mode|$time"] = Experiment(id, device, mode, time, pct, endMs, endPct)
+                        existingExp[key] = Experiment(id, device, mode, time, pct, endMs, endPct, abandonedMs)
                     }
                 }
             }
@@ -871,9 +920,12 @@ class BatteryStore private constructor(context: Context) :
         // Taking the test lock outside the import's transaction keeps the same order as starting a
         // test (lock, then database), so the two can't wait on each other.
         if (running.isNotEmpty()) synchronized(PollScheduler.experimentLock) {
-            for (values in ExperimentEndpoint.runningLeft(running, existingExp.keys)) {
-                if (!ExperimentEndpoint.importAdds(null, activeExperiment() != null)) { skippedRunning++; continue }
-                writableDatabase.insertOrThrow("experiments", null, values); addedExp++
+            writeTransaction { db ->
+                val keys = queryExperiments(Int.MAX_VALUE, null).mapTo(HashSet(), ExperimentEndpoint::importKey)
+                for (values in ExperimentEndpoint.runningLeft(running, keys)) {
+                    if (!ExperimentEndpoint.importAdds(null, activeExperiment() != null)) { skippedRunning++; continue }
+                    db.insertOrThrow("experiments", null, values); addedExp++
+                }
             }
         }
         if (skippedRunning > 0) try {
@@ -1006,7 +1058,7 @@ object CsvCodec {
 }
 
 /**
- * Export rows for the context journal ("journal") and forecasts ("forecast"). Their fields have
+ * Export rows for experiments, the context journal and forecasts. Context fields have
  * columns of their own at the end of the header, so tools that read the original columns, and
  * older versions of the app (which skip these kinds), are unaffected. Pure so it can be tested.
  */
@@ -1014,16 +1066,26 @@ object ContextRows {
     val JOURNAL_COLUMNS = listOf("window_start_utc", "journal_category", "journal_title", "journal_details")
     val FORECAST_COLUMNS = listOf("lab_rate_pp_per_hr", "lab_hours_to_empty", "android_hours_to_empty",
         "forecast_android_personalized", "model_version", "actual_2h_pct", "actual_4h_pct", "actual_8h_pct", "forecast_status")
-    val COLUMNS = JOURNAL_COLUMNS + FORECAST_COLUMNS
+    val COLUMNS = JOURNAL_COLUMNS + FORECAST_COLUMNS + listOf("abandoned_utc", "deleted_utc")
 
     /** One CSV line for [header]: [fields] (already encoded) by column name, blank elsewhere. */
     fun line(header: List<String>, fields: Map<String, String>): String = header.joinToString(",") { fields[it] ?: "" }
+
+    fun experimentFields(e: Experiment, utc: (Long) -> String): Map<String, String> = buildMap {
+        put("kind", "experiment"); put("device", CsvCodec.quote(e.device)); put("mode_or_source", CsvCodec.quote(e.mode))
+        put("timestamp_utc", utc(e.startMs)); put("percentage", e.startPct.toString())
+        e.endMs?.let { put("end_timestamp_utc", utc(it)) }
+        e.endPct?.let { put("end_percentage", it.toString()) }
+        BatteryMath.experimentDrain(e.startMs, e.endMs, e.startPct, e.endPct)?.let { put("drop_pp_per_hour", it.toString()) }
+        e.abandonedMs?.let { put("abandoned_utc", utc(it)) }
+    }
 
     fun journalFields(e: JournalEntry, utc: (Long) -> String): Map<String, String> = buildMap {
         put("kind", "journal"); put("device", CsvCodec.quote(e.device)); put("timestamp_utc", utc(e.timeMs))
         e.windowStartMs?.let { put("window_start_utc", utc(it)) }
         put("journal_category", CsvCodec.quote(e.category)); put("journal_title", CsvCodec.quote(e.title))
         e.detailsJson?.let { put("journal_details", CsvCodec.quote(it)) }
+        e.deletedMs?.let { put("deleted_utc", utc(it)) }
     }
 
     fun forecastFields(f: Forecast, utc: (Long) -> String): Map<String, String> = buildMap {
@@ -1043,8 +1105,9 @@ object ContextRows {
     fun journal(get: (String) -> String?, parseTime: (String) -> Long?): JournalEntry? {
         val time = get("timestamp_utc")?.let(parseTime) ?: return null
         val device = get("device") ?: return null
+        val deletedMs = get("deleted_utc")?.let { parseTime(it) ?: return null }
         return JournalEntry(0, time, get("window_start_utc")?.let(parseTime), device,
-            get("journal_category") ?: "", get("journal_title") ?: "", get("journal_details"))
+            get("journal_category") ?: "", get("journal_title") ?: "", get("journal_details"), deletedMs)
     }
 
     /** A forecast row read back, as [journal]. */
@@ -1062,6 +1125,9 @@ object ContextRows {
 
     /** What makes two journal entries the same note, for skipping duplicates on import. */
     fun journalKey(e: JournalEntry) = "${e.device}|${e.timeMs}|${e.title}"
+
+    /** Restore only writes a mark if the local row has none. */
+    internal fun markToApply(localMs: Long?, backupMs: Long?): Long? = if (localMs == null) backupMs else null
 
     /** A device issues at most one forecast at a time. */
     fun forecastKey(f: Forecast) = "${f.device}|${f.issuedMs}"

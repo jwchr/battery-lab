@@ -25,6 +25,13 @@ object ExperimentEndpoint {
     fun importCompletes(knownEndMs: Long?, startMs: Long, endMs: Long?, endPct: Int?) =
         knownEndMs == null && endMs != null && endPct != null && endMs > startMs
 
+    internal fun importKey(device: String, mode: String, startMs: Long) = "$device|$mode|$startMs"
+
+    internal fun importKey(e: Experiment) = importKey(e.device, e.mode, e.startMs)
+
+    internal fun abandonmentToApply(local: Experiment, backupMs: Long?): Long? =
+        if (local.endMs == null) ContextRows.markToApply(local.abandonedMs, backupMs) else null
+
     /** Only the four test types are imported; anything else in a backup file is skipped. */
     fun knownMode(mode: String) = mode in BatteryStore.EXPERIMENT_MODES
 

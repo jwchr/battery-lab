@@ -216,10 +216,10 @@ class RfLabGuardTest {
         assertTrue(begin.contains("if (r is StartResult.Started && markNear) rf.marker(\"near\")"))
     }
 
-    @Test fun exactlyTwoProbeLinesAndTheSchemaStaysAt7() {
+    @Test fun exactlyTwoProbeLinesAndNoRfSchemaChanges() {
         val calls = rfSources.flatMap { f -> Regex("""logProbe\(([^,]*),""").findAll(code(f)).map { it.groupValues[1].trim() }.toList() }
         assertEquals(listOf("\"rf\"", "\"rf\""), calls)
         assertTrue(rfSources.none { code(it).contains("writableDatabase") || code(it).contains("SQLite") })
-        assertTrue(File(appDir, "BatteryStore.kt").readText().contains("\"battery_lab.db\", null, 7)"))
+        assertTrue(File(appDir, "BatteryStore.kt").readText().contains("\"battery_lab.db\", null, 8)"))
     }
 }

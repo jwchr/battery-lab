@@ -1,7 +1,8 @@
 # How to use Battery Lab (one page)
 
 Battery Lab keeps a history of your phone, Watch and Ring batteries and shows how long each
-one really lasts. Everything stays on the phone unless you set up a backup.
+one really lasts. The app never goes online. Copies leave the phone only through Android's own
+phone backup (if it is on in Android settings) or a Drive folder you pick.
 
 ## First-time setup (about 2 minutes)
 1. Open Battery Lab. If Android asks about "Nearby devices", either answer is fine. It is only

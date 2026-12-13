@@ -143,14 +143,19 @@ class CloudBackupAgent : BackupAgent() {
             try {
                 val result = BackupStreams.readGzip(file.inputStream(), store::importCsv)
                 val (readings, experiments) = result
-                // If the new count can't be written, finish rather than retry on a stale count forever.
+                // Rows skipped as future-dated keep the restore pending. If the new count can't be
+                // written, keep the old marker anyway: deleting it would let a shorter local history
+                // replace the cloud copy (re-importing is harmless, since imports skip duplicates).
                 val retryTries = triesAfterFutureSkips(result, tries)
-                val retrying = retryTries != null && runCatching { marker.writeText(retryTries.toString()) }.isSuccess
-                if (!retrying) marker.delete()
+                if (retryTries == null) marker.delete() else bestEffort { marker.writeText(retryTries.toString()) }
                 PollScheduler.afterImport(context, store)
                 val skipped = result.skippedByReason.entries.joinToString { (reason, count) -> "$count ${reason.description}" }
                 val summary = "Cloud restore imported $readings readings, $experiments experiments"
-                val retry = if (!retrying) "" else " Will try again in case the phone clock was behind."
+                val retry = when {
+                    retryTries == null -> ""
+                    retryTries < MAX_TRIES -> " Will try again in case the phone clock was behind."
+                    else -> " Keeping the cloud copy until the phone's history catches up."
+                }
                 store.logProbe("backup", (if (skipped.isEmpty()) summary else "$summary. Skipped ${result.skippedRows} rows ($skipped).") + retry)
             } catch (e: Throwable) {
                 bestEffort { marker.writeText((tries + 1).toString()) }

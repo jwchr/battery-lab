@@ -52,4 +52,11 @@ class ExperimentEndpointTest {
     @Test fun bleReadingIsNotReusedAsWidgetValue() {
         assertTrue(choose("baseline", 71, r(0, 71, "ring_ble")) is ExperimentEndpoint.Choice.Refuse)
     }
+
+    @Test fun everyRefusalOffersTheManualRingEntryItNames() {
+        for ((mode, address) in listOf("baseline" to true, "monitoring" to false)) {
+            val c = choose(mode, null, null, address)
+            assertTrue(mode, c is ExperimentEndpoint.Choice.Refuse && c.canEnterManually && "manually" in c.reason)
+        }
+    }
 }

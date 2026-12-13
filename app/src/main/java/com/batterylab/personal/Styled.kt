@@ -1,29 +1,16 @@
 package com.batterylab.personal
 
-import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
-import android.appwidget.AppWidgetManager
-import android.content.Intent
-import android.content.pm.PackageManager
-import android.graphics.Canvas
+import android.content.ActivityNotFoundException
 import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
-import android.net.Uri
-import android.os.Bundle
-import android.os.PowerManager
-import android.provider.Settings
-import android.text.InputType
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
-import android.widget.Button
-import android.widget.EditText
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -246,6 +233,19 @@ abstract class StyledActivity : Activity() {
         } else Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }
 
+    protected fun launchSafely(message: String = SETTINGS_SCREEN_UNAVAILABLE, launch: () -> Unit): Boolean {
+        try {
+            launch()
+            return true
+        } catch (_: ActivityNotFoundException) {
+            // The phone has no activity for this intent.
+        } catch (_: SecurityException) {
+            // The phone has the activity but does not allow Battery Lab to open it.
+        }
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+        return false
+    }
+
     protected fun chip(text: String, dot: Int) = TextView(this).apply {
         this.text = "●  $text"
         textSize = 12.5f
@@ -279,7 +279,6 @@ abstract class StyledActivity : Activity() {
         chips.forEach { addView(it, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) }) }
     }
 
-    /** Two-column grid of stat tiles: big value, small label, optional caption. */
     /** One stat tile: a big value, its label, an optional caption and an optional emoji on top. */
     protected data class Tile(val value: String, val label: String, val caption: String? = null, val icon: String? = null)
 
@@ -348,6 +347,7 @@ abstract class StyledActivity : Activity() {
                 gravity = android.view.Gravity.CENTER_VERTICAL
                 addView(TextView(this@StyledActivity).apply {
                     text = left; textSize = 11.5f; typeface = Typeface.MONOSPACE; setTextColor(Palette.body)
+                    maxLines = 1; ellipsize = TextUtils.TruncateAt.END
                 }, LinearLayout.LayoutParams(dp(78), -2))
                 val fill = fraction.coerceIn(0.03, 1.0).toFloat()
                 addView(LinearLayout(this@StyledActivity).apply {

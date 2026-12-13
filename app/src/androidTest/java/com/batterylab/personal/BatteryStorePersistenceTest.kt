@@ -198,20 +198,20 @@ class BatteryStorePersistenceTest {
     @Test fun oldAndCurrentBackupsStillImportAndRepeatWithoutDuplicates() {
         seed()
         val target = newStore()
-        assertEquals(2 to 1, target.importCsv(StringReader(backup())))
+        assertEquals(2 to 1, target.importCounts(StringReader(backup())))
         val before = snapshot(target)
-        assertEquals(0 to 0, target.importCsv(StringReader(backup())))
+        assertEquals(0 to 0, target.importCounts(StringReader(backup())))
         assertEquals(before, snapshot(target))
         store.writableDatabase.execSQL("UPDATE experiments SET end_ms=200,end_pct=50 WHERE end_ms IS NULL")
-        assertEquals(0 to 1, target.importCsv(StringReader(backup())))
+        assertEquals(0 to 1, target.importCounts(StringReader(backup())))
         val completed = snapshot(target)
-        assertEquals(0 to 0, target.importCsv(StringReader(backup())))
+        assertEquals(0 to 0, target.importCounts(StringReader(backup())))
         assertEquals(completed, snapshot(target))
         val old = "kind,device,mode_or_source,timestamp_utc,percentage\n" +
             "reading,phone,android,2024-01-01T00:00:00.000Z,50\n"
-        assertEquals(1 to 0, target.importCsv(StringReader(old)))
+        assertEquals(1 to 0, target.importCounts(StringReader(old)))
         val after = snapshot(target)
-        assertEquals(0 to 0, target.importCsv(StringReader(old)))
+        assertEquals(0 to 0, target.importCounts(StringReader(old)))
         assertEquals(after, snapshot(target))
     }
 
@@ -219,13 +219,13 @@ class BatteryStorePersistenceTest {
         val header = "kind,device,mode_or_source,timestamp_utc,percentage,charging\n"
         val first = "reading,phone,android,${RangeExport.utc(100)},51,true\n"
         val cutOff = "reading,phone,android,${RangeExport.utc(200)},6"
-        assertEquals(1 to 0, store.importCsv(StringReader(header + first + cutOff)))
+        assertEquals(1 to 0, store.importCounts(StringReader(header + first + cutOff)))
         assertEquals(100L, store.latest("phone")?.timeMs)
 
         val complete = header + first + cutOff + "2,false\n"
-        assertEquals(1 to 0, store.importCsv(StringReader(complete)))
+        assertEquals(1 to 0, store.importCounts(StringReader(complete)))
         assertEquals(62, store.latest("phone")?.percent)
-        assertEquals(0 to 0, store.importCsv(StringReader(complete)))
+        assertEquals(0 to 0, store.importCounts(StringReader(complete)))
     }
 
     @Test fun upgradingVersionSevenKeepsEveryRowAndAddsNullRemovalMarks() {
@@ -264,7 +264,7 @@ class BatteryStorePersistenceTest {
         store.deleteJournal(note.id)
         assertEquals(removedBackup, backup())
 
-        assertEquals(0 to 0, store.importCsv(StringReader(oldBackup)))
+        assertEquals(0 to 0, store.importCounts(StringReader(oldBackup)))
         assertEquals(removedBackup, backup())
         assertTrue(store.experiments().isEmpty())
         assertTrue(store.journal().isEmpty())
@@ -299,18 +299,18 @@ class BatteryStorePersistenceTest {
         val marked = backup(newer)
         val before = store.statsVersion()
 
-        assertEquals(0 to 0, store.importCsv(StringReader(marked)))
+        assertEquals(0 to 0, store.importCounts(StringReader(marked)))
         assertEquals(before.abandonedCount + 1, store.statsVersion().abandonedCount)
         assertEquals(before.deletedCount + 1, store.statsVersion().deletedCount)
         assertNull(store.activeExperiment())
         assertTrue(store.journal().isEmpty())
         assertEquals(marked, backup())
-        assertEquals(0 to 0, store.importCsv(StringReader(visible)))
+        assertEquals(0 to 0, store.importCounts(StringReader(visible)))
         assertEquals(marked, backup())
 
         val fresh = newStore()
         fresh.startExperiment("ring", "monitoring", Reading("ring", 300, 49, false, "synthetic"))
-        assertEquals(2 to 1, fresh.importCsv(StringReader(marked)))
+        assertEquals(2 to 1, fresh.importCounts(StringReader(marked)))
         assertEquals("monitoring", fresh.activeExperiment()?.mode)
         assertTrue(fresh.journal().isEmpty())
         assertEquals(1L, fresh.statsVersion().abandonedCount)
@@ -320,10 +320,10 @@ class BatteryStorePersistenceTest {
         val run = finished.activeExperiment()!!
         assertTrue(finished.finishExperiment(run.id, Reading(run.device, 200, 45, false, "synthetic")))
         val completed = backup(finished)
-        assertEquals(0 to 0, finished.importCsv(StringReader(marked)))
+        assertEquals(0 to 0, finished.importCounts(StringReader(marked)))
         assertEquals(200L, finished.experiments().single().endMs)
         assertEquals(0L, finished.statsVersion().abandonedCount)
-        assertEquals(0 to 0, store.importCsv(StringReader(completed)))
+        assertEquals(0 to 0, store.importCounts(StringReader(completed)))
         assertEquals(marked, backup())
     }
 
@@ -342,7 +342,7 @@ class BatteryStorePersistenceTest {
         val newNote = store.journal().single()
         val before = snapshot()
 
-        assertEquals(0 to 0, store.importCsv(StringReader(marked)))
+        assertEquals(0 to 0, store.importCounts(StringReader(marked)))
         assertEquals(before, snapshot())
         assertEquals(restarted, store.activeExperiment())
         assertEquals(newNote, store.journal().single())
@@ -356,7 +356,7 @@ class BatteryStorePersistenceTest {
         store.startExperiment(reading.device, original.mode, reading)
 
         val fresh = newStore()
-        assertEquals(0 to 2, fresh.importCsv(StringReader(backup())))
+        assertEquals(0 to 2, fresh.importCounts(StringReader(backup())))
         assertEquals(101L, fresh.activeExperiment()?.startMs)
     }
 
@@ -380,9 +380,9 @@ class BatteryStorePersistenceTest {
         assertThrows(IOException::class.java) { store.importCsv(interrupted) }
         val count = store.readableDatabase.rawQuery("SELECT COUNT(*) FROM readings", null).use { it.moveToFirst(); it.getInt(0) }
         assertEquals(2000, count)
-        assertEquals(501 to 0, store.importCsv(StringReader(complete)))
+        assertEquals(501 to 0, store.importCounts(StringReader(complete)))
         val before = snapshot()
-        assertEquals(0 to 0, store.importCsv(StringReader(complete)))
+        assertEquals(0 to 0, store.importCounts(StringReader(complete)))
         assertEquals(before, snapshot())
     }
 
@@ -463,7 +463,7 @@ class BatteryStorePersistenceTest {
     @Test fun restoreDoesNotCountATestFinishedHereDuringTheRestore() {
         seed()
         val target = newStore()
-        assertEquals(2 to 1, target.importCsv(StringReader(backup())))
+        assertEquals(2 to 1, target.importCounts(StringReader(backup())))
         store.writableDatabase.execSQL("UPDATE experiments SET end_ms=200,end_pct=50 WHERE end_ms IS NULL")
         val lines = backup().lines().filter { it.isNotEmpty() }
         val (finished, rest) = lines.drop(1).partition { it.startsWith("experiment,") }
@@ -546,3 +546,5 @@ class BatteryStorePersistenceTest {
         } finally { context.deleteSharedPreferences(prefsName) }
     }
 }
+
+private fun BatteryStore.importCounts(input: java.io.Reader) = importCsv(input).let { it.readings to it.experiments }

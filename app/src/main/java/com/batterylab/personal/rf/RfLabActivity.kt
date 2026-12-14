@@ -1,6 +1,7 @@
 package com.batterylab.personal.rf
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.Context
 import android.content.ActivityNotFoundException
@@ -162,10 +163,7 @@ class RfLabActivity : StyledActivity() {
         resultId = savedInstanceState?.getString("resultId") ?: rf.lastEndedId
         setUpPage()
         // scroll exists only after setUpPage().
-        scroll.setOnTouchListener { _, e ->
-            if (e.actionMasked == android.view.MotionEvent.ACTION_MOVE) userScrolled = true
-            false
-        }
+        watchUserScroll()
         observeGuideSession()
         if (savedInstanceState != null && savedInstanceState.getString("guideSession") == rf.activeId && rf.activeId != null) {
             // Restore session-local evidence only if this very session is still alive in this process.
@@ -174,6 +172,15 @@ class RfLabActivity : StyledActivity() {
                 sessionContinued = savedInstanceState.getBoolean("guideSessionContinued"))
             if (savedInstanceState.getInt("guideOrientation") != createdOrientation)
                 guideEvent(GuideSteps.RecreatedDuringSession)
+        }
+    }
+
+    // The listener only notes a drag and returns false, so taps and TalkBack clicks still reach the views as usual.
+    @SuppressLint("ClickableViewAccessibility")
+    private fun watchUserScroll() {
+        scroll.setOnTouchListener { _, e ->
+            if (e.actionMasked == android.view.MotionEvent.ACTION_MOVE) userScrolled = true
+            false
         }
     }
 

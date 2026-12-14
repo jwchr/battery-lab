@@ -1,16 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <issues format="6" by="lint 9.5.2" type="baseline" client="gradle" dependencies="false" name="AGP (9.5.2)" variant="all" version="9.5.2">
 
-    <issue
-        id="GradleDependency"
-        message="A newer version of com.google.android.gms:play-services-wearable than 19.0.0 is available: 20.0.1"
-        errorLine1="    implementation(&quot;com.google.android.gms:play-services-wearable:19.0.0&quot;)"
-        errorLine2="                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="build.gradle.kts"
-            line="31"
-            column="20"/>
-    </issue>
 
     <issue
         id="DataExtractionRules"

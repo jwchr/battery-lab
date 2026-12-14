@@ -298,16 +298,6 @@
             column="25"/>
     </issue>
 
-    <issue
-        id="SetTextI18n"
-        message="String literal in `setText` can not be translated. Use Android resources instead."
-        errorLine1="                text = &quot;Export CSV…&quot;"
-        errorLine2="                        ~~~~~~~~~~~">
-        <location
-            file="src/main/java/com/batterylab/personal/RangeExportActivity.kt"
-            line="73"
-            column="25"/>
-    </issue>
 
     <issue
         id="SetTextI18n"

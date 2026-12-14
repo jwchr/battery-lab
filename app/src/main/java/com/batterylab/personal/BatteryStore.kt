@@ -378,12 +378,6 @@ class BatteryStore private constructor(context: Context) :
             .lastOrNull()?.takeIf { it.charging == true }
 
     /**
-     * The watch's history from every path it arrives by (Samsung's widget and, once installed,
-     * Battery Lab's watch app), merged in time order. A widget reading within 5 minutes of a
-     * watch-app reading is dropped, since the watch app measured it directly. Each source's own
-     * rows stay separate in the database for the widget-lag scorecard.
-     */
-    /**
      * The one Watch history the screens and forecasts use: Samsung's widget when it has ever
      * reported, else the watch app. Picking whichever id wrote last made the Watch card and its
      * stats flip between two separate histories from one check to the next.
@@ -401,6 +395,12 @@ class BatteryStore private constructor(context: Context) :
         readableDatabase.rawQuery("SELECT 1 FROM readings WHERE device=? AND source=? AND time_ms=? LIMIT 1",
             arrayOf(device, source, timeMs.toString())).use { it.moveToFirst() }
 
+    /**
+     * The watch's history from every path it arrives by (Samsung's widget and, once installed,
+     * Battery Lab's watch app), merged in time order. A widget reading within 5 minutes of a
+     * watch-app reading is dropped, since the watch app measured it directly. Each source's own
+     * rows stay separate in the database for the widget-lag scorecard.
+     */
     fun mergedWatchReadings(fromMs: Long): List<Reading> {
         val ids = deviceIds().filter { it.startsWith("watch:") }
         return mergeWatch(ids.flatMap { since(it, fromMs) })

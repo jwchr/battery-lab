@@ -799,7 +799,6 @@ class RfLabActivity : StyledActivity() {
     }
 
     companion object {
-        const val EXTRA_FROM_MAIN_SCREEN = "rf_from_main_screen"
         // Main-thread only. Shared with a replacement Activity if the screen rotates mid-start.
         private var starting = false
         // Main-thread only. A refusal that arrived after rotation destroyed the screen that queued the start.

@@ -386,8 +386,7 @@ class MainActivity : StyledActivity() {
             "rolling averages and some very nerdy conversions.").apply {
             button("Open stats", primary = true) { startActivity(Intent(this@MainActivity, StatsActivity::class.java)) }
             button("Open RF Lab") {
-                startActivity(Intent(this@MainActivity, com.batterylab.personal.rf.RfLabActivity::class.java)
-                    .putExtra(com.batterylab.personal.rf.RfLabActivity.EXTRA_FROM_MAIN_SCREEN, true))
+                startActivity(Intent(this@MainActivity, com.batterylab.personal.rf.RfLabActivity::class.java))
             }
         }
 
@@ -852,11 +851,18 @@ class MainActivity : StyledActivity() {
             return
         }
         pendingWidgetId = id
-        @Suppress("DEPRECATION")
-        startActivityForResult(Intent(AppWidgetManager.ACTION_APPWIDGET_BIND)
-            .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
-            .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, info.provider)
-            .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER_PROFILE, info.profile), BIND_WIDGET)
+        val opened = launchSafely(WIDGET_BIND_UNAVAILABLE) {
+            @Suppress("DEPRECATION")
+            startActivityForResult(Intent(AppWidgetManager.ACTION_APPWIDGET_BIND)
+                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, info.provider)
+                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER_PROFILE, info.profile), BIND_WIDGET)
+        }
+        if (!opened) {
+            // No permission screen will answer, so free the slot instead of leaving it waiting.
+            pendingWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
+            SamsungWidgetSource.host(this).deleteAppWidgetId(id)
+        }
     }
 
     private fun widgetBound(id: Int) {
@@ -1308,7 +1314,11 @@ class MainActivity : StyledActivity() {
                 return
             }
             Background.io.execute {
-                val ok = DriveBackup.maybeBackup(app, store, force = true)
+                // Same guard as "Back up now": an error here would otherwise stop the app.
+                val ok = try { DriveBackup.maybeBackup(app, store, force = true) } catch (e: Exception) {
+                    saveProbe(store, "backup", "Backup failed: ${e.javaClass.simpleName}")
+                    false
+                }
                 Background.onMain {
                     if (isDestroyed) return@onMain
                     toast(if (ok) "Backup on: first copy saved" else "Backup on; first save failed")

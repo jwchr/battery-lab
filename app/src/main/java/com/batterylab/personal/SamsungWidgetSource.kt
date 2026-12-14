@@ -85,11 +85,14 @@ object SamsungWidgetSource {
             .getInstalledProvidersForPackage(PROVIDER_PACKAGE, null)
             .firstOrNull { it.provider == PROVIDER }
 
-    fun widgetId(context: Context): Int? {
+    fun widgetId(context: Context): Int? = boundWidget(context)?.first
+
+    /** Our bound widget's id and Android's info for it, or null when none is bound to Samsung's provider. */
+    private fun boundWidget(context: Context): Pair<Int, AppWidgetProviderInfo>? {
         val id = PollScheduler.prefs(context).getInt(KEY_WIDGET_ID, -1)
         if (id <= 0) return null
-        val info = AppWidgetManager.getInstance(context).getAppWidgetInfo(id)
-        return if (info?.provider == PROVIDER) id else null
+        val info = AppWidgetManager.getInstance(context).getAppWidgetInfo(id) ?: return null
+        return if (info.provider == PROVIDER) id to info else null
     }
 
     /** Called once the user has approved binding [id]. Replaces any earlier binding. */
@@ -121,9 +124,7 @@ object SamsungWidgetSource {
      * Must run on the main thread. Returns null if no widget is bound.
      */
     fun snapshot(context: Context, includeIcons: Boolean = true): WidgetSnapshot? {
-        val id = widgetId(context) ?: return null
-        val manager = AppWidgetManager.getInstance(context)
-        val info = manager.getAppWidgetInfo(id) ?: return null
+        val (id, info) = boundWidget(context) ?: return null
         val view = host(context).createView(context.applicationContext, id, info)
         val density = context.resources.displayMetrics.density
         val w = (WIDTH_DP * density).toInt()

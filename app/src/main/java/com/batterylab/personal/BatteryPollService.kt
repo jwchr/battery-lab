@@ -303,8 +303,8 @@ class BatteryPollService : JobService() {
         // Android cut this check short: note why, so a gap in the readings has a reason.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val reason = jobStopReason(params.stopReason)
-            val store = BatteryStore.get(this)
-            Background.io.execute { bestEffort { store.logProbe("job", "Background check stopped early: $reason") } }
+            val app = applicationContext
+            Background.io.execute { bestEffort { BatteryStore.get(app).logProbe("job", "Background check stopped early: $reason") } }
         }
         return false
     }

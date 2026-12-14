@@ -211,8 +211,9 @@ internal object StatsPrecomputer {
         val spread = SectionResult.capture { stretches.get().map { DrainSpreadMath.of(it, now - 30 * day) } }
         val week = SectionResult.capture { stretches.get().map { WeekSplitMath.of(it, now - 30 * day, isWeekend) } }
         val coverage = SectionResult.capture { data.map { readings ->
+            val times = readings.map { it.timeMs }
             listOf("24 HOURS" to day, "7 DAYS" to 7 * day, "30 DAYS" to 30 * day).mapNotNull { (label, span) ->
-                CoverageMath.of(readings.map { it.timeMs }, now - span, now, gaps.stepMs)?.let { label to it }
+                CoverageMath.of(times, now - span, now, gaps.stepMs)?.let { label to it }
             }
         } }
         val funFacts = SectionResult.capture {

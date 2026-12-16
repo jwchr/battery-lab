@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Themed-icon version: one color, the launcher tints it. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFFFFF" android:pathData="M48,28h12a2,2 0,0 1,2 2v4h-16v-4a2,2 0,0 1,2 -2z" />
+    <path android:fillColor="#00000000" android:strokeColor="#FFFFFF" android:strokeWidth="4"
+        android:pathData="M44,34h20a5,5 0,0 1,5 5v36a5,5 0,0 1,-5 5h-20a5,5 0,0 1,-5 -5v-36a5,5 0,0 1,5 -5z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M46,52h16a2,2 0,0 1,2 2v19a2,2 0,0 1,-2 2h-16a2,2 0,0 1,-2 -2v-19a2,2 0,0 1,2 -2z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M44,45h20v3h-20z" />
+</vector>

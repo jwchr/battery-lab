@@ -24,8 +24,7 @@ val buildStamp: String = run {
         ?.takeIf { it.matches(Regex("[0-9a-f]{8,}")) } ?: "nogit"
     val dirty = if (sha != "nogit" && !gitOutput("status", "--porcelain").isNullOrEmpty()) "+" else ""
     val time = java.time.ZonedDateTime.now(java.time.ZoneId.of("America/New_York"))
-    val day = time.format(java.time.format.DateTimeFormatter.ofPattern("EEEE, MMMM d", java.util.Locale.US))
-    val clock = time.format(java.time.format.DateTimeFormatter.ofPattern("h:mma", java.util.Locale.US)).lowercase()
-    "$sha$dirty · $day · $clock"
+    // Jeff, Dec 17, 2026: plain numbers, Eastern 24-hour, like "f415d8f3 · 261217 1616".
+    "$sha$dirty · " + time.format(java.time.format.DateTimeFormatter.ofPattern("yyMMdd HHmm", java.util.Locale.US))
 }
 extra["buildStamp"] = buildStamp

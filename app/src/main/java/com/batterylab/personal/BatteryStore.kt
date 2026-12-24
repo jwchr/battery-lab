@@ -1222,7 +1222,14 @@ object CsvCodec {
         val f = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
             timeZone = TimeZone.getTimeZone("UTC"); isLenient = false
         }
-        return { s -> try { f.parse(s)?.time } catch (e: Exception) { null } }
+        // parse(String) stops where the pattern ends, so text after the Z would pass; the whole
+        // field has to be the time (Neon review of #146, Dec 23, 2026).
+        return { s ->
+            try {
+                val pos = java.text.ParsePosition(0)
+                f.parse(s, pos)?.time?.takeIf { pos.index == s.length }
+            } catch (e: Exception) { null }
+        }
     }
 
     /**

@@ -55,6 +55,7 @@ private class StatusReporter(private val out: Instrumentation) : RunListener() {
     }
 
     override fun testAssumptionFailure(failure: Failure) {
+        if (failure.description.methodName == null) { current++; out.sendStatus(STARTED, status(failure.description)) }
         failed = true
         out.sendStatus(ASSUMPTION_FAILED, status(failure.description, failure.trace))
     }

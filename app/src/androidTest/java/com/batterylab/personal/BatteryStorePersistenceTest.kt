@@ -676,7 +676,9 @@ class BatteryStorePersistenceTest {
         }
         val bytes = gzip(whole)
         val cut = bytes.copyOf(bytes.size * 3 / 5)
-        assertThrows(IOException::class.java) { BackupStreams.readMaybeGzip(ByteArrayInputStream(cut), store::importCsv) }
+        val stopped = assertThrows(IOException::class.java) { BackupStreams.readMaybeGzip(ByteArrayInputStream(cut), store::importCsv) }
+        // What this phone's gzip reader throws has to be one the plain "cut off" message covers.
+        assertTrue(restoreFailureMessage(stopped), restoreFailureMessage(stopped).startsWith("Restore stopped:"))
         val kept = rawInt("SELECT COUNT(*) FROM readings")!!
         assertTrue("kept $kept", kept in listOf(2000, 4000))
 

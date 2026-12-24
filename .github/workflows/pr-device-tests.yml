@@ -1,0 +1,100 @@
+name: Battery Lab on-device tests (emulator)
+
+# Runs the phone app's on-device suite (the saved battery history: database, backup and restore)
+# on an Android 17 emulator. Kept apart from pr-ci.yml so that fast gate stays as it is.
+# No secrets, no artifacts, read-only token. Free on GitHub's standard runner for a public repo.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'app/**'
+      - '*.gradle.kts'
+      - 'gradle.properties'
+      - '.github/workflows/pr-device-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: battery-device-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  device-tests:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out the candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Java 17 (project target)
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+      - name: Install compile SDK 37.2
+        run: sdkmanager 'platforms;android-37.2' 'build-tools;37.0.0'
+      - name: Gradle 9.9.4 (project intentionally has no wrapper)
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
+        with:
+          gradle-version: '9.9.4'
+      - name: Let the emulator use hardware acceleration (KVM)
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run the on-device suite on an Android 17 emulator
+        id: device
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: '37.0'
+          target: aosp_atd
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: gradle --no-daemon :app:connectedDebugAndroidTest
+      # The suite once reported 0 tests and still passed (fixed in #146). A run with no tests is a failure.
+      # Runs even when a test failed, so the summary below shows how many tests really ran.
+      - name: Fail if no on-device test ran
+        id: count
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import glob, os, sys
+          import xml.etree.ElementTree as ET
+
+          # Count the test cases that really ran: every <testcase> without a <skipped> mark.
+          ran = 0
+          files = glob.glob("app/build/outputs/androidTest-results/connected/**/TEST-*.xml", recursive=True)
+          for path in files:
+              try:
+                  cases = list(ET.parse(path).getroot().iter("testcase"))
+              except ET.ParseError as problem:
+                  print(f"Could not read a result file ({problem}); it counts as no tests.")
+                  continue
+              ran += sum(1 for case in cases if case.find("skipped") is None)
+          print(f"Result files: {len(files)}. On-device tests run: {ran}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"total={ran}\n")
+          if ran < 1:
+              print("::error::No on-device test ran, so this check proves nothing.")
+              sys.exit(1)
+          PY
+      - name: Summarize scope
+        if: always()
+        env:
+          DEVICE_RESULT: ${{ steps.device.outcome }}
+          TEST_COUNT: ${{ steps.count.outputs.total }}
+        run: |
+          {
+            echo '### Battery Lab on-device tests'
+            echo "- Emulator step: $DEVICE_RESULT"
+            echo "- Tests run: ${TEST_COUNT:-not counted}"
+            echo '- Scope: the phone app suite for the saved history (database, backup, restore) on an Android 17 emulator.'
+            echo '- Limits: no real phone, Watch or Ring; no Bluetooth; no signing, deployment or artifacts.'
+          } >> "$GITHUB_STEP_SUMMARY"

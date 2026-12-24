@@ -90,6 +90,7 @@ class PlantedFaultGapsForecastTest {
         assertEquals(20.0, zeroRate.hoursToReserve!!, 1e-9)
         assertEquals(60 / 3.5, zeroRate.hoursToReserveFast!!, 1e-9)
         assertEquals(24.0, zeroRate.hoursToReserveSlow!!, 1e-9)
+        // A stretch with no usable length falls back to a weight of one rather than dropping its rate.
         val zeroHours = ReadinessPlanner.assess("Phone", 75, listOf(2.0, 4.0), null, 12.0, 15, stretchHours = listOf(0.0, 1.0))
         assertEquals(20.0, zeroHours.hoursToReserve!!, 1e-9)
     }

@@ -94,6 +94,7 @@ class PlantedFaultGapsTest {
 
     @Test fun exactlyOneHourLeftIsShownInHours() {
         assertEquals("1" to "hour left", BatteryMath.timeLeftLabel(1.0))
+        // Minutes go to the nearest 5 and stop at 55, so just under an hour never reads "60 min left".
         assertEquals("55" to "min left", BatteryMath.timeLeftLabel(0.99))
     }
 

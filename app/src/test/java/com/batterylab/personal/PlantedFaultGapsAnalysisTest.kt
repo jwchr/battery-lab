@@ -112,8 +112,8 @@ class PlantedFaultGapsAnalysisTest {
         assertEquals(after(14), i.after)
         // A detected update is a window: a night that ended inside it is not "before".
         val windowed = UpdateImpactAnalysis.assess(entry("setting", change - day), all)
-        assertEquals(before(14).dropLast(1), windowed.before.takeLast(13))
-        assertFalse(before(1).single() in windowed.before)
+        // So the fourteen are the nights from 15 days back to 2 days back.
+        assertEquals(before(15).dropLast(1), windowed.before)
     }
 
     @Test fun aShiftInAlwaysOnDisplayOrDozeTimeIsNamedFromAQuarterUp() {
@@ -190,10 +190,14 @@ class PlantedFaultGapsAnalysisTest {
         val phone = IdleAnalysis.stretches(series("android"), emptyList()).single()
         assertEquals(t + 9 * h, phone.endMs)
         assertEquals(6 / 9.0, phone.rate, 1e-9)
-        // A widget repeat without the flag, or one whose value did change, stays in too.
+        // A widget repeat without the flag stays in too.
         val unflagged = (0..6).map { reading(it * 60L, 90 - it, SamsungWidgetSource.SOURCE) } +
             (7..9).map { reading(it * 60L, 84, SamsungWidgetSource.SOURCE, ReadingDetail(qualityFlags = QualityFlags.UNKNOWN_SOURCE_AGE)) }
         assertEquals(t + 9 * h, IdleAnalysis.stretches(unflagged, emptyList()).single().endMs)
+        // So does a widget reading that carries the flag but whose value did change.
+        val changed = (0..6).map { reading(it * 60L, 90 - it, SamsungWidgetSource.SOURCE) } +
+            (7..9).map { reading(it * 60L, 90 - it, SamsungWidgetSource.SOURCE, ReadingDetail(qualityFlags = QualityFlags.UNCHANGED_REPEAT)) }
+        assertEquals(t + 9 * h, IdleAnalysis.stretches(changed, emptyList()).single().endMs)
     }
 
     @Test fun sharesAndTemperatureAreWeightedByTheTimeEachReadingCovers() {

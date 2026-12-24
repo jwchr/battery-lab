@@ -545,6 +545,159 @@ class BatteryStorePersistenceTest {
             assertEquals(5, store.since(BatteryStore.RING_ID, 0).size)
         } finally { context.deleteSharedPreferences(prefsName) }
     }
+
+    // ---- the database row reader and what a restore does with a damaged file -----------------
+
+    private fun rawInt(sql: String, s: BatteryStore = store): Int? =
+        s.readableDatabase.rawQuery(sql, null).use { c -> c.moveToFirst(); if (c.isNull(0)) null else c.getInt(0) }
+
+    /** Every field set to a different value, so a column read or written in the wrong place shows. */
+    private val fullReading = Reading("phone", 1_700_000_000_123, 73, true, "android", 317, 4123, 3_456_000,
+        ReadingDetail(currentNowRaw = -412_000, currentAvgRaw = -398_000, plugged = 2, status = 3, health = 4,
+            levelRaw = 72, scale = 100, cycleCount = 211, energyRaw = 9_876_543_210L, elapsedMs = 86_400_123L,
+            bootCount = 17, trigger = "job", androidDischargeMs = 3_600_001L, androidChargeMs = 1_800_002L,
+            androidPersonalized = true, thermalStatus = 1, transport = "wifi+vpn", displayState = 5,
+            powerSave = true, deviceIdle = false, thermalHeadroomTenths = 6, maxChargingUa = 3_000_000,
+            maxChargingUv = 9_000_000, rssiDbm = -61, rawExtra = "arc=0.73, \"quoted\"\nsecond line"))
+
+    @Test fun everyFieldOfAReadingSurvivesTheDatabaseAndABackup() {
+        store.append(fullReading)
+        val saved = store.since("phone", 0).single()
+        assertEquals(fullReading.copy(detail = fullReading.detail!!.copy(qualityFlags = saved.detail!!.qualityFlags)), saved)
+        // The writer and the reader could be wrong in the same way, so check the stored columns too.
+        val raw = store.readableDatabase.rawQuery("SELECT * FROM readings", null).use { c ->
+            c.moveToFirst()
+            (0 until c.columnCount).associate { c.getColumnName(it) to if (c.isNull(it)) null else c.getString(it) }
+        }
+        val expected = mapOf("device" to "phone", "time_ms" to "1700000000123", "percent" to "73", "charging" to "1",
+            "source" to "android", "temp_tenths_c" to "317", "voltage_mv" to "4123", "remaining_uah" to "3456000",
+            "current_now_raw" to "-412000", "current_avg_raw" to "-398000", "plugged" to "2", "status" to "3",
+            "health" to "4", "level_raw" to "72", "scale" to "100", "cycle_count" to "211",
+            "energy_raw" to "9876543210", "elapsed_ms" to "86400123", "boot_count" to "17", "read_trigger" to "job",
+            "android_discharge_ms" to "3600001", "android_charge_ms" to "1800002", "android_personalized" to "1",
+            "thermal_status" to "1", "transport" to "wifi+vpn", "display_state" to "5", "power_save" to "1",
+            "device_idle" to "0", "thermal_headroom_tenths" to "6", "max_charging_ua" to "3000000",
+            "max_charging_uv" to "9000000", "rssi_dbm" to "-61", "raw_extra" to "arc=0.73, \"quoted\"\nsecond line")
+        for ((name, value) in expected) assertEquals(name, value, raw[name])
+        // A column added later must be added to this test as well.
+        assertEquals(setOf("id", "quality_flags"), raw.keys - expected.keys)
+
+        val target = newStore()
+        assertEquals(1 to 0, target.importCounts(StringReader(backup())))
+        assertEquals(saved, target.since("phone", 0).single())
+    }
+
+    @Test fun placeholderChargeCountersReadAsUnknownAndAreLeftOutOfARestore() {
+        val counters = listOf(0, -1, Int.MAX_VALUE, 4_200_000)
+        for ((i, counter) in counters.withIndex()) store.writableDatabase.execSQL(
+            "INSERT INTO readings(device,time_ms,percent,source,remaining_uah) VALUES('phone',${100 + i},50,'android',$counter)")
+        val known = listOf(null, null, null, 4_200_000)
+        assertEquals(known, store.since("phone", 0).map { it.remainingUah })
+
+        val target = newStore()
+        assertEquals(4 to 0, target.importCounts(StringReader(backup())))
+        assertEquals(1, rawInt("SELECT COUNT(remaining_uah) FROM readings", target))
+        assertEquals(4_200_000, rawInt("SELECT MAX(remaining_uah) FROM readings", target))
+        assertEquals(known, target.since("phone", 0).map { it.remainingUah })
+    }
+
+    @Test fun damagedRowsAreCountedByReasonAndTheGoodRowsAroundThemStay() {
+        val header = "kind,device,mode_or_source,timestamp_utc,percentage,charging,temp_c\n"
+        fun row(time: Long, percent: String = "50", kind: String = "reading", device: String = "phone", source: String = "android") =
+            "$kind,$device,$source,${RangeExport.utc(time)},$percent,false,21.5\n"
+        val file = header +
+            row(1000) +
+            "reading,phone,android,${RangeExport.utc(2000)},50\n" +   // cut short
+            row(3000, percent = "abc") + row(4000, percent = "101") + row(5000, percent = "-1") +
+            "reading,phone,android,not-a-time,50,false,21.5\n" +
+            row(6000, device = "") + row(7000, source = "") +
+            row(8000, kind = "mystery") +
+            "\n" +
+            row(System.currentTimeMillis() + 2 * 86_400_000L) +
+            row(1000) +                                                // a repeat of the first row
+            row(9000, percent = "0") + row(10_000, percent = "100")
+        val result = store.importCsv(StringReader(file))
+        assertEquals(3, result.readings)
+        assertEquals(mapOf(CsvImportSkip.DAMAGED to 7, CsvImportSkip.UNKNOWN_KIND to 1, CsvImportSkip.BLANK to 1,
+            CsvImportSkip.TOO_FAR_IN_FUTURE to 1, CsvImportSkip.EXISTING to 1), result.skippedByReason)
+        assertEquals(listOf(1000L to 50, 9000L to 0, 10_000L to 100), store.since("phone", 0).map { it.timeMs to it.percent })
+    }
+
+    @Test fun nonsenseTemperaturesAreLeftOutButTheReadingIsKept() {
+        val header = "kind,device,mode_or_source,timestamp_utc,percentage,temp_c\n"
+        val temps = listOf("NaN", "Infinity", "-Infinity", "1e300", "5000", "abc", "31.7", "-12.5")
+        val file = header + temps.withIndex().joinToString("") { (i, temp) ->
+            "reading,phone,android,${RangeExport.utc(1000L + i)},50,$temp\n"
+        }
+        assertEquals(temps.size to 0, store.importCounts(StringReader(file)))
+        assertEquals(listOf(null, null, null, null, null, null, 317, -125), store.since("phone", 0).map { it.tempTenthsC })
+    }
+
+    @Test fun forecastWithANonsenseNumberIsSkippedAndTheRestOfTheFileRestores() {
+        val header = "kind,device,mode_or_source,timestamp_utc,percentage,lab_rate_pp_per_hr,lab_hours_to_empty,model_version,forecast_status\n"
+        val file = header +
+            "reading,phone,android,${RangeExport.utc(1000)},50,,,,\n" +
+            "forecast,phone,,${RangeExport.utc(2000)},50,NaN,10.0,v1,PENDING\n" +
+            "forecast,phone,,${RangeExport.utc(3000)},50,5.0,NaN,v1,PENDING\n" +
+            "forecast,phone,,${RangeExport.utc(4000)},50,5.0,10.0,v1,PENDING\n" +
+            "reading,phone,android,${RangeExport.utc(5000)},49,,,,\n"
+        val result = store.importCsv(StringReader(file))
+        assertEquals(2, result.readings)
+        assertEquals(mapOf(CsvImportSkip.DAMAGED to 2), result.skippedByReason)
+        assertEquals(listOf(4000L), store.forecasts().map { it.issuedMs })
+        assertEquals(listOf(1000L, 5000L), store.since("phone", 0).map { it.timeMs })
+    }
+
+    @Test fun fileCutInsideAQuotedNoteKeepsEarlierRowsAndTheWholeFileFinishesLater() {
+        store.append(Reading("phone", 1000, 50, false, "android"))
+        store.append(Reading("phone", 2000, 49, false, "android"))
+        store.addJournal("phone", "manual", "Trip, \"day one\"", timeMs = 3000,
+            detailsJson = "line one\nline \"two\", with a comma")
+        val whole = backup()
+        val cut = whole.substring(0, whole.indexOf("line one") + "line one\nli".length)
+
+        val target = newStore()
+        val first = target.importCsv(StringReader(cut))
+        assertEquals(2, first.readings)
+        assertEquals(mapOf(CsvImportSkip.DAMAGED to 1), first.skippedByReason)
+        assertEquals(emptyList<JournalEntry>(), target.journal())
+
+        val second = target.importCsv(StringReader(whole))
+        assertEquals(0, second.readings)
+        assertEquals(mapOf(CsvImportSkip.EXISTING to 2), second.skippedByReason)
+        assertEquals(store.journal().map { it.copy(id = 0) }, target.journal().map { it.copy(id = 0) })
+        assertEquals("line one\nline \"two\", with a comma", target.journal().single().detailsJson)
+    }
+
+    @Test fun cutOffGzipKeepsWholeChunksAndTheCompleteFileFinishesTheRestore() {
+        val header = "kind,device,mode_or_source,timestamp_utc,percentage\n"
+        val whole = header + (0 until 5000).joinToString("") { i ->
+            "reading,phone,android,${RangeExport.utc(i * 1000L)},${i % 101}\n"
+        }
+        val bytes = gzip(whole)
+        val cut = bytes.copyOf(bytes.size * 3 / 5)
+        assertThrows(IOException::class.java) { BackupStreams.readMaybeGzip(ByteArrayInputStream(cut), store::importCsv) }
+        val kept = rawInt("SELECT COUNT(*) FROM readings")!!
+        assertTrue("kept $kept", kept in listOf(2000, 4000))
+
+        val result = BackupStreams.readMaybeGzip(ByteArrayInputStream(bytes), store::importCsv)
+        assertEquals(5000 - kept, result.readings)
+        assertEquals(5000, rawInt("SELECT COUNT(*) FROM readings"))
+        assertEquals(5000, rawInt("SELECT COUNT(DISTINCT time_ms) FROM readings"))
+        assertEquals(4999 % 101, store.latest("phone")?.percent)
+    }
+
+    @Test fun filesThatAreNotBackupsAreRefusedAndChangeNothing() {
+        seed()
+        val before = snapshot()
+        for (text in listOf("hello\nworld\n", "kind,device\nreading,phone\n", "\u0000\u0001\u0002 not text",
+            "<html><body>Sign in to continue</body></html>")) {
+            assertThrows(text, IllegalArgumentException::class.java) { store.importCsv(StringReader(text)) }
+            assertEquals(before, snapshot())
+        }
+        assertEquals(CsvImportResult(0, 0, emptyMap()), store.importCsv(StringReader("")))
+        assertEquals(before, snapshot())
+    }
 }
 
 private fun BatteryStore.importCounts(input: java.io.Reader) = importCsv(input).let { it.readings to it.experiments }

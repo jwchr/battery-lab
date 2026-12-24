@@ -24,6 +24,58 @@ class CsvImportSafetyTest {
             CsvImportResult(3, 1, mapOf(CsvImportSkip.EXISTING to 9, CsvImportSkip.TOO_FAR_IN_FUTURE to 2)).summary())
     }
 
+    @Test fun impossibleDatesAreRefusedNotRolledIntoARealDate() {
+        val parse = CsvCodec.utcParser()
+        assertEquals(1_700_000_000_123L, parse(RangeExport.utc(1_700_000_000_123L)))
+        assertEquals(Instant.parse("2024-02-29T23:59:59.999Z").toEpochMilli(), parse("2024-02-29T23:59:59.999Z"))
+        for (bad in listOf("2026-02-31T10:00:00.000Z", "2026-13-01T10:00:00.000Z", "2026-12-23T25:00:00.000Z",
+            "2026-12-23T10:61:00.000Z", "2026-02-29T10:00:00.000Z", "2026-12-23", "not-a-time", "")) {
+            assertNull(bad, parse(bad))
+        }
+    }
+
+    @Test fun backupTemperaturesKeepOnlyValuesABatteryCouldReport() {
+        assertEquals(317, CsvCodec.tempTenths("31.7"))
+        assertEquals(-125, CsvCodec.tempTenths("-12.5"))
+        assertEquals(0, CsvCodec.tempTenths("0.0"))
+        for (bad in listOf("NaN", "Infinity", "-Infinity", "1e300", "5000", "-273.2", "abc", "")) {
+            assertNull(bad, CsvCodec.tempTenths(bad))
+        }
+        assertNull(CsvCodec.tempTenths(null))
+    }
+
+    @Test fun forecastRowsWithNumbersThatAreNotNumbersAreDamaged() {
+        val parse = CsvCodec.utcParser()
+        fun forecast(vararg change: Pair<String, String>): Forecast? {
+            val fields = mapOf("device" to "phone", "timestamp_utc" to "2026-12-13T17:00:00.000Z", "percentage" to "50",
+                "lab_rate_pp_per_hr" to "5.0", "lab_hours_to_empty" to "10.0", "model_version" to "v1",
+                "forecast_status" to "PENDING") + change
+            return ContextRows.forecast({ fields[it]?.takeIf(String::isNotEmpty) }, parse)
+        }
+        assertEquals(5.0, forecast()!!.labRatePerHour, 0.0)
+        for (bad in listOf("NaN", "Infinity", "-Infinity", "abc", "")) {
+            assertNull(bad, forecast("lab_rate_pp_per_hr" to bad))
+            assertNull(bad, forecast("lab_hours_to_empty" to bad))
+        }
+        // The optional numbers are left out instead; the row itself is still good.
+        val partial = forecast("android_hours_to_empty" to "NaN", "actual_2h_pct" to "Infinity", "actual_4h_pct" to "48.5")!!
+        assertNull(partial.androidHoursToEmpty)
+        assertNull(partial.actual2h)
+        assertEquals(48.5, partial.actual4h!!, 0.0)
+    }
+
+    @Test fun cutOffBackupSaysWhatHappenedAndWhatToDo() {
+        val cutOff = restoreFailureMessage(java.io.EOFException("Unexpected end of ZLIB input stream"))
+        assertTrue(cutOff, cutOff.startsWith("Restore stopped: the backup file is cut off or damaged."))
+        assertTrue(cutOff, "Pick a complete copy" in cutOff)
+        assertEquals(cutOff, restoreFailureMessage(java.util.zip.ZipException("invalid block type")))
+        assertEquals("Restore failed: Not a Battery Lab export",
+            restoreFailureMessage(IllegalArgumentException("Not a Battery Lab export")))
+        assertEquals("Restore failed: A CSV row exceeds the limit of 8192 characters.",
+            restoreFailureMessage(BackupLimitException("A CSV row exceeds the limit of 8192 characters.")))
+        assertEquals("Restore failed: IllegalStateException", restoreFailureMessage(IllegalStateException()))
+    }
+
     @Test fun oldTimestampsAreNotSkipped() {
         // On-device fixtures use small synthetic times; only future rows are dropped.
         assertEquals(null, csvImportTimestampSkip(100, Instant.parse("2026-12-13T00:00:00Z").toEpochMilli()))

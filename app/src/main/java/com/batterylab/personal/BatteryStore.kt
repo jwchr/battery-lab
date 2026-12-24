@@ -906,7 +906,7 @@ class BatteryStore private constructor(context: Context) :
                         val v = ContentValues().apply {
                             put("device", device); put("time_ms", time); put("percent", pct); put("source", source)
                             get("charging")?.let { put("charging", if (it == "true") 1 else 0) }
-                            get("temp_c")?.toDoubleOrNull()?.let { put("temp_tenths_c", Math.round(it * 10).toInt()) }
+                            CsvCodec.tempTenths(get("temp_c"))?.let { put("temp_tenths_c", it) }
                             get("voltage_mv")?.toIntOrNull()?.let { put("voltage_mv", it) }
                             BatteryMath.validChargeCounter(get("remaining_uah")?.toIntOrNull())?.let { put("remaining_uah", it) }
                             for ((name, type) in DETAIL_COLUMNS) {
@@ -1214,11 +1214,24 @@ object CsvCodec {
         return sb.toString()
     }
 
-    /** One reusable parser for loops; not thread-safe, so make one per caller. */
+    /**
+     * One reusable parser for loops; not thread-safe, so make one per caller. Strict, so a damaged
+     * date such as month 13 or February 31 is refused instead of rolling over into a real date.
+     */
     fun utcParser(): (String) -> Long? {
-        val f = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
+        val f = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC"); isLenient = false
+        }
         return { s -> try { f.parse(s)?.time } catch (e: Exception) { null } }
     }
+
+    /**
+     * A backup's temp_c as tenths of a degree, or null when it is not a temperature a battery
+     * could report. "NaN" and "Infinity" parse as numbers, and would otherwise be stored as 0.0
+     * and -0.1 degrees.
+     */
+    fun tempTenths(raw: String?): Int? =
+        raw?.toDoubleOrNull()?.takeIf { it in -100.0..200.0 }?.let { Math.round(it * 10).toInt() }
 }
 
 /**
@@ -1279,12 +1292,15 @@ object ContextRows {
         val issued = get("timestamp_utc")?.let(parseTime) ?: return null
         val device = get("device") ?: return null
         val pct = get("percentage")?.toIntOrNull()?.takeIf { it in 0..100 } ?: return null
-        val rate = get("lab_rate_pp_per_hr")?.toDoubleOrNull() ?: return null
-        val hours = get("lab_hours_to_empty")?.toDoubleOrNull() ?: return null
-        return Forecast(0, device, issued, pct, rate, hours, get("android_hours_to_empty")?.toDoubleOrNull(),
+        // "NaN" parses as a number, but the database stores it as empty, and the two required
+        // numbers may not be empty: one such row used to stop the whole restore.
+        fun number(name: String): Double? = get(name)?.toDoubleOrNull()?.takeIf { it.isFinite() }
+        val rate = number("lab_rate_pp_per_hr") ?: return null
+        val hours = number("lab_hours_to_empty") ?: return null
+        return Forecast(0, device, issued, pct, rate, hours, number("android_hours_to_empty"),
             get("forecast_android_personalized")?.toBooleanStrictOrNull(), get("model_version") ?: return null,
-            get("actual_2h_pct")?.toDoubleOrNull(), get("actual_4h_pct")?.toDoubleOrNull(),
-            get("actual_8h_pct")?.toDoubleOrNull(), get("forecast_status") ?: return null)
+            number("actual_2h_pct"), number("actual_4h_pct"),
+            number("actual_8h_pct"), get("forecast_status") ?: return null)
     }
 
     /** What makes two journal entries the same note, for skipping duplicates on import. */

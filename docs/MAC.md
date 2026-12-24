@@ -15,4 +15,11 @@
   ```bash
   JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home ANDROID_HOME=/opt/homebrew/share/android-commandlinetools GRADLE=$HOME/.gradle/dists-manual/gradle-9.9.4/bin/gradle tools/quiet-check.sh
   ```
+- **Database and restore tests** (real Android SQLite, on an emulator only, never the phone: the task installs and then removes a debug build). With an emulator running, name it so a phone on wireless adb is never picked:
+
+  ```bash
+  ANDROID_SERIAL=emulator-5584 JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home ANDROID_HOME=/opt/homebrew/share/android-commandlinetools $HOME/.gradle/dists-manual/gradle-9.9.4/bin/gradle -q :app:connectedDebugAndroidTest
+  ```
+
+  It fails when a test fails, and `app/build/outputs/androidTest-results/connected/debug/` holds the count. A count of 0 means the tests did not run. CI and the quiet check do not run these.
 - **Mac tool tests:** `python3 -m unittest tools/test_mac_tool_regressions.py` (no phone needed).

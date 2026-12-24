@@ -21,5 +21,5 @@
   ANDROID_SERIAL=emulator-5584 JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home ANDROID_HOME=/opt/homebrew/share/android-commandlinetools $HOME/.gradle/dists-manual/gradle-9.9.4/bin/gradle -q :app:connectedDebugAndroidTest
   ```
 
-  It fails when a test fails, and `app/build/outputs/androidTest-results/connected/debug/` holds the count. A count of 0 means the tests did not run. CI and the quiet check do not run these.
+  It fails when a test fails, and `app/build/outputs/androidTest-results/connected/debug/` holds the count. A count of 0 means the tests did not run. The quiet check does not run these; on GitHub the `device-tests` check does, for PRs that touch `app/` or the root Gradle files.
 - **Mac tool tests:** `python3 -m unittest tools/test_mac_tool_regressions.py` (no phone needed).

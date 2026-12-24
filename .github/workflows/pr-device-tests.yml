@@ -62,7 +62,7 @@ jobs:
       # Runs even when a test failed, so the summary below shows how many tests really ran.
       - name: Fail if no on-device test ran
         id: count
-        if: always()
+        if: ${{ !cancelled() }}
         run: |
           python3 - <<'PY'
           import glob, os, sys

@@ -20,6 +20,11 @@ data class CapacityProxySummary(
     val trend: Trend,
     val earlyMah: Double?,
     val lateMah: Double?,
+    /**
+     * The constant behind the counter, in mAh, when it is only the percent times that constant and
+     * [estimateMah] is that constant (so a note may call the headline the phone's own setting); else null.
+     */
+    val fixedScaleMah: Double? = null,
 )
 
 enum class Trend { NOT_ENOUGH, NO_CLEAR_CHANGE, LOWER, HIGHER }
@@ -47,6 +52,26 @@ object CapacityProxy {
         }
         append(" (${estimate.skippedCharging} skipped while charging, ${estimate.skippedLowPercent} below 20%).")
         estimate.spreadMah?.let { append(" Spread ±${formatMah(it / 2)} mAh.") }
+    }
+
+    /** Shown when [CapacityProxySummary.fixedScaleMah] is set: the figure is the phone's own setting. */
+    fun fixedScaleCaption(fixedScaleMah: Double, formatMah: (Double) -> String): String =
+        "On this phone the charge counter is the battery percent times a fixed ${formatMah(fixedScaleMah)} mAh. " +
+            "So this figure is the phone's own setting, not something Battery Lab measured, and it only " +
+            "changes if the phone changes that setting."
+
+    /**
+     * The line under the capacity figure about change over the month. Null when the figure is the
+     * phone's fixed setting: [fixedScaleCaption] already says it cannot move, and "no clear change"
+     * under it would read as something Battery Lab measured (Neon review of #144).
+     */
+    fun trendCaption(estimate: CapacityProxySummary, formatMah: (Double) -> String): String? = when {
+        estimate.fixedScaleMah != null -> null
+        estimate.trend == Trend.NOT_ENOUGH -> "Not enough readings yet to tell if this is changing."
+        estimate.trend == Trend.NO_CLEAR_CHANGE -> "No clear change over the last 30 days."
+        else -> "${if (estimate.trend == Trend.LOWER) "Lower" else "Higher"} than earlier in the month " +
+            "(about ${formatMah(estimate.earlyMah!!)} to ${formatMah(estimate.lateMah!!)} mAh). " +
+            "Counter estimates drift with temperature and calibration, so this is not proof of battery wear."
     }
 
     fun summarize(readings: List<Reading>, nowMs: Long, zone: ZoneId = ZoneId.systemDefault(),
@@ -79,8 +104,10 @@ object CapacityProxy {
             if (abs(difference) <= floor) Trend.NO_CLEAR_CHANGE
             else if (difference < 0) Trend.LOWER else Trend.HIGHER
         }
+        val fixedScale = fixedScaleMah(recent)
+        val fullMah = full?.remainingUah?.div(1000.0)
         return CapacityProxySummary(
-            estimateMah = full?.remainingUah?.div(1000.0) ?: BatteryMath.median(values),
+            estimateMah = fullMah ?: BatteryMath.median(values),
             fromFullReading = full != null,
             samples = used.size,
             skippedCharging = recent.count { (it.remainingUah ?: 0) > 0 && it.charging == true },
@@ -91,11 +118,64 @@ object CapacityProxy {
             otherLowPct = other.minOfOrNull { it.first.percent },
             otherHighPct = other.maxOfOrNull { it.first.percent },
             spreadMah = iqr(values),
-            trend = trend,
+            // With a fixed counter the only thing that can move is how the percent rounds, not capacity.
+            trend = if (fixedScale != null && trend != Trend.NOT_ENOUGH) Trend.NO_CLEAR_CHANGE else trend,
             earlyMah = earlyMah,
             lateMah = lateMah,
+            // The note calls the headline figure the phone's setting, so name the scale only when the
+            // headline is that figure, not a fallback (CodeRabbit review of #144).
+            fixedScaleMah = fixedScale?.takeIf { fullMah == it },
         )
     }
+
+    /**
+     * The constant (mAh) behind a charge counter that is only the battery percent, in fine steps,
+     * times one fixed number: every 100% stretch peaks at the same value, every reading is a whole
+     * number of thousandths of it, and every reading sits within [FIXED_SCALE_MAX_PERCENT_GAP] points
+     * of its own percent. A measured counter has a full value that moves between charges, readings
+     * that fall between those steps, or readings that drift away from the percent as the battery
+     * wears. Null when the counter looks measured, or with fewer than [FIXED_SCALE_MIN_READINGS]
+     * readings, [FIXED_SCALE_MIN_DISTINCT] different values or [FIXED_SCALE_MIN_FULL_STRETCHES]
+     * separate full charges to judge by.
+     */
+    internal fun fixedScaleMah(recent: List<Reading>): Double? {
+        val counted = recent.filter { (it.remainingUah ?: 0) > 0 }
+        val values = counted.map { it.remainingUah!! }
+        if (values.size < FIXED_SCALE_MIN_READINGS || values.toSet().size < FIXED_SCALE_MIN_DISTINCT) return null
+        val peaks = fullPeaks(recent)
+        if (peaks.size < FIXED_SCALE_MIN_FULL_STRETCHES || peaks.toSet().size != 1) return null
+        val full = peaks.first()
+        // Whole thousandths of the full value, in Long math so a full value that is not a round
+        // number of mAh (5,000.5 mAh) still counts (CodeRabbit review of #144).
+        if (!values.all { it <= full && it.toLong() * 1000 % full == 0L }) return null
+        // A measured gauge with coarse steps and a round full value passes the two checks above, so
+        // also require the counter to follow the percent (Neon review of #144).
+        return if (counted.all { abs(it.remainingUah!! * 100.0 / full - it.percent) <= FIXED_SCALE_MAX_PERCENT_GAP })
+            full / 1000.0 else null
+    }
+
+    /**
+     * The highest positive counter of each separate full charge, oldest first. Only a reading below
+     * 100% ends one: a hole in the log while the phone sat full is still the same charge, and must
+     * not count as more evidence (Neon review of #144).
+     */
+    private fun fullPeaks(readings: List<Reading>): List<Int> {
+        val out = mutableListOf<Int>()
+        var peak = 0
+        for (reading in readings.sortedBy { it.timeMs }) {
+            if (reading.percent == 100) peak = maxOf(peak, reading.remainingUah ?: 0)
+            else { if (peak > 0) out += peak; peak = 0 }
+        }
+        if (peak > 0) out += peak
+        return out
+    }
+
+    internal const val FIXED_SCALE_MIN_READINGS = 50
+    internal const val FIXED_SCALE_MIN_DISTINCT = 20
+    internal const val FIXED_SCALE_MIN_FULL_STRETCHES = 3
+    /** Percent points. The shown percent is rounded and can trail the counter's own finer percent
+     *  by a point or two on a phone with a fixed counter; real wear moves a measured counter further. */
+    internal const val FIXED_SCALE_MAX_PERCENT_GAP = 3.0
 
     /** The latest uninterrupted 100% stretch can include readings while charging. */
     private fun latestFullPeak(readings: List<Reading>, gaps: GapLimits): Reading? {

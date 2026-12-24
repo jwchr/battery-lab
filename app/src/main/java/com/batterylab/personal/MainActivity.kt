@@ -1349,7 +1349,7 @@ class MainActivity : StyledActivity() {
                         }
                     }
                     result.summary()
-                } catch (e: Exception) { "Restore failed: ${e.message ?: e.javaClass.simpleName}" }
+                } catch (e: Exception) { restoreFailureMessage(e) }
                 Background.onMain { if (!isDestroyed) { toast(message); render() } }
             }, "restore-copy").start()
             return

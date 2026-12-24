@@ -20,7 +20,10 @@ data class CapacityProxySummary(
     val trend: Trend,
     val earlyMah: Double?,
     val lateMah: Double?,
-    /** The constant behind the counter, in mAh, when it is only the percent times that constant; else null. */
+    /**
+     * The constant behind the counter, in mAh, when it is only the percent times that constant and
+     * [estimateMah] is that constant (so a note may call the headline the phone's own setting); else null.
+     */
     val fixedScaleMah: Double? = null,
 )
 
@@ -88,8 +91,9 @@ object CapacityProxy {
             else if (difference < 0) Trend.LOWER else Trend.HIGHER
         }
         val fixedScale = fixedScaleMah(recent, gaps)
+        val fullMah = full?.remainingUah?.div(1000.0)
         return CapacityProxySummary(
-            estimateMah = full?.remainingUah?.div(1000.0) ?: BatteryMath.median(values),
+            estimateMah = fullMah ?: BatteryMath.median(values),
             fromFullReading = full != null,
             samples = used.size,
             skippedCharging = recent.count { (it.remainingUah ?: 0) > 0 && it.charging == true },
@@ -104,7 +108,9 @@ object CapacityProxy {
             trend = if (fixedScale != null && trend != Trend.NOT_ENOUGH) Trend.NO_CLEAR_CHANGE else trend,
             earlyMah = earlyMah,
             lateMah = lateMah,
-            fixedScaleMah = fixedScale,
+            // The note calls the headline figure the phone's setting, so name the scale only when the
+            // headline is that figure, not a fallback (CodeRabbit review of #144).
+            fixedScaleMah = fixedScale?.takeIf { fullMah == it },
         )
     }
 
@@ -122,9 +128,9 @@ object CapacityProxy {
         val peaks = fullPeaks(recent, gaps)
         if (peaks.size < FIXED_SCALE_MIN_FULL_STRETCHES || peaks.toSet().size != 1) return null
         val full = peaks.first()
-        if (full % 1000 != 0) return null
-        val step = full / 1000
-        return if (values.all { it <= full && it % step == 0 }) full / 1000.0 else null
+        // Whole thousandths of the full value, in Long math so a full value that is not a round
+        // number of mAh (5,000.5 mAh) still counts (CodeRabbit review of #144).
+        return if (values.all { it <= full && it.toLong() * 1000 % full == 0L }) full / 1000.0 else null
     }
 
     /** The highest positive counter of each uninterrupted 100% stretch that has one, oldest first. */

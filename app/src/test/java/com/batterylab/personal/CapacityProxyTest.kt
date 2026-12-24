@@ -381,4 +381,25 @@ class CapacityProxyTest {
         assertEquals(5000.0, fixed.fixedScaleMah!!, 1e-9)
         assertEquals(Trend.NO_CLEAR_CHANGE, fixed.trend)
     }
+
+    @Test fun fixedCounterWithAFullValueThatIsNotWholeMahIsNamed() {
+        // Percent times 50,005 uAh: full is 5,000.5 mAh, still one fixed number (CodeRabbit review of #144).
+        val readings = (1..3).flatMap { d ->
+            (0 until 30).map { i ->
+                val percent = 100 - i * 2
+                Reading("phone", now - d * day + i * 10 * 60_000L, percent, false, "android", remainingUah = percent * 50_005)
+            }
+        }
+        assertEquals(5000.5, CapacityProxy.summarize(readings, now).fixedScaleMah!!, 1e-9)
+    }
+
+    @Test fun fixedCounterNoteIsOffWhenTheHeadlineIsNotTheFullReading() {
+        // The latest 100% stretch has no counter, so the headline falls back to a median. The note
+        // would call that fallback "the phone's own setting", so it stays off; still no trend.
+        val readings = fixedCounterDays() + Reading("phone", now - 60 * 60_000L, 100, false, "android", remainingUah = null)
+        assertEquals(5000.0, CapacityProxy.fixedScaleMah(readings)!!, 1e-9)
+        val result = CapacityProxy.summarize(readings, now)
+        assertFalse(result.fromFullReading)
+        assertNull(result.fixedScaleMah)
+    }
 }

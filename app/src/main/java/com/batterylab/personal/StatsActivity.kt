@@ -276,14 +276,8 @@ class StatsActivity : StyledActivity() {
                 11.5f, Palette.quiet).apply { setPadding(0, dp(8), 0, 0) })
             estimate.fixedScaleMah?.let { addView(label(CapacityProxy.fixedScaleCaption(it, ::fmt),
                 11.5f, Palette.quiet).apply { setPadding(0, dp(8), 0, 0) }) }
-            addView(label(when (estimate.trend) {
-                Trend.NOT_ENOUGH -> "Not enough readings yet to tell if this is changing."
-                Trend.NO_CLEAR_CHANGE -> "No clear change over the last 30 days."
-                Trend.LOWER, Trend.HIGHER ->
-                    "${if (estimate.trend == Trend.LOWER) "Lower" else "Higher"} than earlier in the month " +
-                        "(about ${fmt(estimate.earlyMah!!)} to ${fmt(estimate.lateMah!!)} mAh). " +
-                        "Counter estimates drift with temperature and calibration, so this is not proof of battery wear."
-            }, 11.5f, Palette.quiet).apply { setPadding(0, dp(8), 0, 0) })
+            CapacityProxy.trendCaption(estimate, ::fmt)?.let { addView(label(it,
+                11.5f, Palette.quiet).apply { setPadding(0, dp(8), 0, 0) }) }
             val tiles = mutableListOf<Triple<String, String, String?>>()
             if (cycles != null) tiles += Triple("$cycles", if (cycles == 1) "charge cycle" else "charge cycles", "as counted by Android")
             phoneHealth.chemistry?.let { tiles += Triple(it, "chemistry", null) }

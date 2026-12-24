@@ -382,6 +382,47 @@ class CapacityProxyTest {
         assertEquals(Trend.NO_CLEAR_CHANGE, fixed.trend)
     }
 
+    @Test fun coarseMeasuredCounterThatDriftsFromThePercentIsNotCalledFixed() {
+        // A worn battery behind a gauge with 5 mAh steps that tops out at a round 5,000 mAh: every
+        // reading is a whole thousandth of full, but below full it holds 8% less than the percent
+        // says (Neon review of #144).
+        val worn = fixedCounterDays(extra = { _, uah -> (uah * 0.92 / 5000).toInt() * 5000 })
+        assertTrue(worn.all { it.remainingUah!! % 5000 == 0 })
+        assertNull(CapacityProxy.fixedScaleMah(worn))
+        assertNull(CapacityProxy.summarize(worn, now).fixedScaleMah)
+    }
+
+    @Test fun fixedCounterAllowsTheShownPercentToTrailByAPointOrTwo() {
+        // The shown percent 2 points under the counter's own percent is still the same fixed counter.
+        val trailing = fixedCounterDays().map { if (it.percent in 10..99) it.copy(percent = it.percent - 2) else it }
+        assertEquals(5000.0, CapacityProxy.fixedScaleMah(trailing)!!, 1e-9)
+        val tooFar = fixedCounterDays().map { if (it.percent == 60) it.copy(percent = 56) else it }
+        assertNull(CapacityProxy.fixedScaleMah(tooFar))
+    }
+
+    @Test fun oneFullChargeSplitByLoggingHolesIsOneStretchNotThree() {
+        // Two real full charges, then one long sit at 100% logged in three bursts hours apart:
+        // two charges plus one, so three. Without the earlier two it is one, which is not enough.
+        val sit = (0 until 3).flatMap { burst ->
+            (0 until 4).map { i -> Reading("phone", now - day / 2 + burst * 3 * 3_600_000L + i * 60_000L, 100, true, "android", remainingUah = 5_000_000) }
+        }
+        assertNull(CapacityProxy.fixedScaleMah(fixedCounterDays(days = 2, perDay = 30).map { it.copy(timeMs = it.timeMs - day) }.filter { it.percent != 100 } + sit))
+        assertNull(CapacityProxy.fixedScaleMah(fixedCounterDays(days = 1, perDay = 50).map { it.copy(timeMs = it.timeMs - day) } + sit))
+        assertEquals(5000.0, CapacityProxy.fixedScaleMah(fixedCounterDays(days = 2, perDay = 30).map { it.copy(timeMs = it.timeMs - day) } + sit)!!, 1e-9)
+    }
+
+    @Test fun fixedCounterShowsNoTrendLine() {
+        val fixed = CapacityProxy.summarize(fixedCounterDays(), now)
+        assertNull(CapacityProxy.trendCaption(fixed, ::formatMah))
+        val measured = fixed.copy(fixedScaleMah = null, trend = Trend.NO_CLEAR_CHANGE)
+        assertEquals("No clear change over the last 30 days.", CapacityProxy.trendCaption(measured, ::formatMah))
+        assertEquals("Not enough readings yet to tell if this is changing.",
+            CapacityProxy.trendCaption(measured.copy(trend = Trend.NOT_ENOUGH), ::formatMah))
+        assertEquals("Lower than earlier in the month (about 5,000 to 4,800 mAh). Counter estimates drift with " +
+            "temperature and calibration, so this is not proof of battery wear.",
+            CapacityProxy.trendCaption(measured.copy(trend = Trend.LOWER, earlyMah = 5000.0, lateMah = 4800.0), ::formatMah))
+    }
+
     @Test fun fixedCounterWithAFullValueThatIsNotWholeMahIsNamed() {
         // Percent times 50,005 uAh: full is 5,000.5 mAh, still one fixed number (CodeRabbit review of #144).
         val readings = (1..3).flatMap { d ->

@@ -36,12 +36,13 @@ internal object BackupStreams {
 /**
  * What the restore button tells the user when a restore stops. A file that ends early (a download
  * or copy that was cut off) fails inside the unzip code with wording that explains nothing, so say
- * what happened and what to do. Readings are saved in chunks, so what was read first is kept.
+ * what happened and what to do. Readings are saved in chunks, so whole chunks read before the
+ * damage are kept and the last partial chunk is not; a later full restore skips what is already there.
  */
 internal fun restoreFailureMessage(e: Throwable): String = when (e) {
     is java.io.EOFException, is java.util.zip.ZipException ->
-        "Restore stopped: the backup file is cut off or damaged. Anything read before that point was saved. " +
-            "Pick a complete copy of the backup to restore the rest."
+        "Restore stopped: the backup file is cut off or damaged. Part of it may already be saved. " +
+            "Pick a complete copy of the backup and restore again; rows already saved are not added twice."
     else -> "Restore failed: ${e.message ?: e.javaClass.simpleName}"
 }
 

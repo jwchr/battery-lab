@@ -3,6 +3,7 @@ package com.batterylab.personal
 import java.io.StringReader
 import java.time.Instant
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -68,6 +69,9 @@ class CsvImportSafetyTest {
         val cutOff = restoreFailureMessage(java.io.EOFException("Unexpected end of ZLIB input stream"))
         assertTrue(cutOff, cutOff.startsWith("Restore stopped: the backup file is cut off or damaged."))
         assertTrue(cutOff, "Pick a complete copy" in cutOff)
+        // Only whole chunks are kept, so the message must not promise that everything read was saved.
+        assertTrue(cutOff, "Part of it may already be saved" in cutOff)
+        assertFalse(cutOff, "Anything read" in cutOff)
         assertEquals(cutOff, restoreFailureMessage(java.util.zip.ZipException("invalid block type")))
         assertEquals("Restore failed: Not a Battery Lab export",
             restoreFailureMessage(IllegalArgumentException("Not a Battery Lab export")))

@@ -64,11 +64,27 @@ jobs:
         id: count
         if: always()
         run: |
-          total=$(find app/build/outputs/androidTest-results/connected -name 'TEST-*.xml' -print0 2>/dev/null \
-            | xargs -0 cat 2>/dev/null | grep -o '<testsuites tests="[0-9]*"' | grep -o '[0-9]*' | paste -sd+ - | bc)
-          echo "On-device tests run: ${total:-0}"
-          echo "total=${total:-0}" >> "$GITHUB_OUTPUT"
-          test "${total:-0}" -ge 1
+          python3 - <<'PY'
+          import glob, os, sys
+          import xml.etree.ElementTree as ET
+
+          # Count the test cases that really ran: every <testcase> without a <skipped> mark.
+          ran = 0
+          files = glob.glob("app/build/outputs/androidTest-results/connected/**/TEST-*.xml", recursive=True)
+          for path in files:
+              try:
+                  cases = list(ET.parse(path).getroot().iter("testcase"))
+              except ET.ParseError as problem:
+                  print(f"Could not read a result file ({problem}); it counts as no tests.")
+                  continue
+              ran += sum(1 for case in cases if case.find("skipped") is None)
+          print(f"Result files: {len(files)}. On-device tests run: {ran}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"total={ran}\n")
+          if ran < 1:
+              print("::error::No on-device test ran, so this check proves nothing.")
+              sys.exit(1)
+          PY
       - name: Summarize scope
         if: always()
         env:

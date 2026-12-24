@@ -65,7 +65,7 @@ object PhoneBattery {
         return Reading("phone", System.currentTimeMillis(), percent, charging, "android",
             intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE).takeIf { it in -400..1000 },
             intent.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1).takeIf { it > 0 },
-            rawCharge.takeIf { it > 0 && it != Int.MAX_VALUE }, detail)
+            BatteryMath.validChargeCounter(rawCharge), detail)
     }
 }
 

@@ -478,7 +478,7 @@ class BatteryStore private constructor(context: Context) :
             // Plugged in counts as on the charger, for old readings too (see PhoneBattery.read).
             int(columns.charging)?.let { it == 1 || (detail?.plugged ?: 0) > 0 },
             c.getString(columns.source),
-            int(columns.tempTenthsC), int(columns.voltageMv), int(columns.remainingUah), detail)
+            int(columns.tempTenthsC), int(columns.voltageMv), BatteryMath.validChargeCounter(int(columns.remainingUah)), detail)
     }
 
     fun deviceIds(): List<String> {
@@ -908,7 +908,7 @@ class BatteryStore private constructor(context: Context) :
                             get("charging")?.let { put("charging", if (it == "true") 1 else 0) }
                             get("temp_c")?.toDoubleOrNull()?.let { put("temp_tenths_c", Math.round(it * 10).toInt()) }
                             get("voltage_mv")?.toIntOrNull()?.let { put("voltage_mv", it) }
-                            get("remaining_uah")?.toIntOrNull()?.let { put("remaining_uah", it) }
+                            BatteryMath.validChargeCounter(get("remaining_uah")?.toIntOrNull())?.let { put("remaining_uah", it) }
                             for ((name, type) in DETAIL_COLUMNS) {
                                 val raw = get(name) ?: continue
                                 if (type == "TEXT") put(name, raw) else raw.toLongOrNull()?.let { put(name, it) }
@@ -1049,10 +1049,17 @@ class BatteryStore private constructor(context: Context) :
         /** Pure merge used by [mergedWatchReadings]; exposed for tests. */
         fun mergeWatch(readings: List<Reading>): List<Reading> {
             val sorted = readings.sortedBy { it.timeMs }
+            // Sorted, so the nearest direct reading on each side is found by binary search instead
+            // of scanning every direct reading for every widget reading.
             val direct = sorted.filter { it.source != SamsungWidgetSource.SOURCE }.map { it.timeMs }
-            return sorted.filter { r ->
-                r.source != SamsungWidgetSource.SOURCE || direct.none { kotlin.math.abs(it - r.timeMs) <= 5 * 60_000L }
+            val window = 5 * 60_000L
+            fun nearDirect(t: Long): Boolean {
+                val found = direct.binarySearch(t)
+                if (found >= 0) return true
+                val after = -found - 1
+                return (after < direct.size && direct[after] - t <= window) || (after > 0 && t - direct[after - 1] <= window)
             }
+            return sorted.filter { it.source != SamsungWidgetSource.SOURCE || !nearDirect(it.timeMs) }
         }
     }
 }

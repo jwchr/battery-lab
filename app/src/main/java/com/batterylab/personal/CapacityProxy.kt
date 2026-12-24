@@ -20,6 +20,8 @@ data class CapacityProxySummary(
     val trend: Trend,
     val earlyMah: Double?,
     val lateMah: Double?,
+    /** The constant behind the counter, in mAh, when it is only the percent times that constant; else null. */
+    val fixedScaleMah: Double? = null,
 )
 
 enum class Trend { NOT_ENOUGH, NO_CLEAR_CHANGE, LOWER, HIGHER }
@@ -48,6 +50,12 @@ object CapacityProxy {
         append(" (${estimate.skippedCharging} skipped while charging, ${estimate.skippedLowPercent} below 20%).")
         estimate.spreadMah?.let { append(" Spread ±${formatMah(it / 2)} mAh.") }
     }
+
+    /** Shown when [CapacityProxySummary.fixedScaleMah] is set: the figure is the phone's own setting. */
+    fun fixedScaleCaption(fixedScaleMah: Double, formatMah: (Double) -> String): String =
+        "On this phone the charge counter is the battery percent times a fixed ${formatMah(fixedScaleMah)} mAh. " +
+            "So this figure is the phone's own setting, not something Battery Lab measured, and it only " +
+            "changes if the phone changes that setting."
 
     fun summarize(readings: List<Reading>, nowMs: Long, zone: ZoneId = ZoneId.systemDefault(),
                   gaps: GapLimits = GapLimits()): CapacityProxySummary {
@@ -79,6 +87,7 @@ object CapacityProxy {
             if (abs(difference) <= floor) Trend.NO_CLEAR_CHANGE
             else if (difference < 0) Trend.LOWER else Trend.HIGHER
         }
+        val fixedScale = fixedScaleMah(recent, gaps)
         return CapacityProxySummary(
             estimateMah = full?.remainingUah?.div(1000.0) ?: BatteryMath.median(values),
             fromFullReading = full != null,
@@ -91,11 +100,53 @@ object CapacityProxy {
             otherLowPct = other.minOfOrNull { it.first.percent },
             otherHighPct = other.maxOfOrNull { it.first.percent },
             spreadMah = iqr(values),
-            trend = trend,
+            // With a fixed counter the only thing that can move is how the percent rounds, not capacity.
+            trend = if (fixedScale != null && trend != Trend.NOT_ENOUGH) Trend.NO_CLEAR_CHANGE else trend,
             earlyMah = earlyMah,
             lateMah = lateMah,
+            fixedScaleMah = fixedScale,
         )
     }
+
+    /**
+     * The constant (mAh) behind a charge counter that is only the battery percent, in fine steps,
+     * times one fixed number: every 100% stretch peaks at the same value, and every reading is a
+     * whole number of thousandths of it. A measured counter has a full value that moves between
+     * charges and readings that fall between those steps. Null when the counter looks measured, or
+     * with fewer than [FIXED_SCALE_MIN_READINGS] readings, [FIXED_SCALE_MIN_DISTINCT] different
+     * values or [FIXED_SCALE_MIN_FULL_STRETCHES] full stretches to judge by.
+     */
+    internal fun fixedScaleMah(recent: List<Reading>, gaps: GapLimits = GapLimits()): Double? {
+        val values = recent.mapNotNull { r -> r.remainingUah?.takeIf { it > 0 } }
+        if (values.size < FIXED_SCALE_MIN_READINGS || values.toSet().size < FIXED_SCALE_MIN_DISTINCT) return null
+        val peaks = fullPeaks(recent, gaps)
+        if (peaks.size < FIXED_SCALE_MIN_FULL_STRETCHES || peaks.toSet().size != 1) return null
+        val full = peaks.first()
+        if (full % 1000 != 0) return null
+        val step = full / 1000
+        return if (values.all { it <= full && it % step == 0 }) full / 1000.0 else null
+    }
+
+    /** The highest positive counter of each uninterrupted 100% stretch that has one, oldest first. */
+    private fun fullPeaks(readings: List<Reading>, gaps: GapLimits): List<Int> {
+        val out = mutableListOf<Int>()
+        var peak = 0
+        var last: Reading? = null
+        fun close() { if (peak > 0) out += peak; peak = 0; last = null }
+        for (reading in readings.sortedBy { it.timeMs }) {
+            val before = last
+            if (reading.percent != 100) { close(); continue }
+            if (before != null && reading.timeMs - before.timeMs > gaps.stepMs) close()
+            peak = maxOf(peak, reading.remainingUah ?: 0)
+            last = reading
+        }
+        close()
+        return out
+    }
+
+    internal const val FIXED_SCALE_MIN_READINGS = 50
+    internal const val FIXED_SCALE_MIN_DISTINCT = 20
+    internal const val FIXED_SCALE_MIN_FULL_STRETCHES = 3
 
     /** The latest uninterrupted 100% stretch can include readings while charging. */
     private fun latestFullPeak(readings: List<Reading>, gaps: GapLimits): Reading? {

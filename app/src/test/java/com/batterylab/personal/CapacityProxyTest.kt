@@ -329,4 +329,56 @@ class CapacityProxyTest {
         assertEquals(1, result.samples)
         assertFalse(result.fromFullReading)
     }
+
+    // A counter that is only the percent, in tenths, times one fixed number (synthetic 5,000 mAh).
+    private fun fixedCounterDays(fullUah: Int = 5_000_000, days: Int = 3, perDay: Int = 30, extra: (Int, Int) -> Int = { _, uah -> uah }): List<Reading> =
+        (1..days).flatMap { d ->
+            val start = now - d * day
+            (0 until perDay).map { i ->
+                val tenths = 1000 - i * 17 - d          // 100.0% downward in uneven fine steps
+                val uah = if (i == 0) fullUah else extra(i, fullUah / 1000 * tenths)
+                Reading("phone", start + i * 10 * 60_000L, if (i == 0) 100 else tenths / 10, false, "android", remainingUah = uah)
+            }
+        }
+
+    @Test fun counterThatIsPercentTimesAFixedNumberIsNamed() {
+        val result = CapacityProxy.summarize(fixedCounterDays(), now)
+        assertEquals(5000.0, result.fixedScaleMah!!, 1e-9)
+        assertEquals("On this phone the charge counter is the battery percent times a fixed 5,000 mAh. " +
+            "So this figure is the phone's own setting, not something Battery Lab measured, and it only " +
+            "changes if the phone changes that setting.", CapacityProxy.fixedScaleCaption(result.fixedScaleMah!!, ::formatMah))
+    }
+
+    @Test fun counterWithReadingsBetweenTheFineStepsIsNotCalledFixed() {
+        // One reading 1 mAh off the fine steps: a measured counter, so no note.
+        val readings = fixedCounterDays(extra = { i, uah -> if (i == 7) uah + 1000 else uah })
+        assertNull(CapacityProxy.summarize(readings, now).fixedScaleMah)
+    }
+
+    @Test fun counterWhoseFullValueMovesIsNotCalledFixed() {
+        val readings = fixedCounterDays().map {
+            if (it.percent == 100 && it.timeMs < now - 2 * day) it.copy(remainingUah = 4_995_000) else it
+        }
+        assertNull(CapacityProxy.summarize(readings, now).fixedScaleMah)
+    }
+
+    @Test fun fixedCounterNeedsThreeFullStretchesAndEnoughReadings() {
+        assertNull(CapacityProxy.summarize(fixedCounterDays(days = 2), now).fixedScaleMah)
+        // 48 readings over three full stretches are one short of enough; 51 are enough.
+        assertNull(CapacityProxy.fixedScaleMah(fixedCounterDays(perDay = 16)))
+        assertEquals(5000.0, CapacityProxy.fixedScaleMah(fixedCounterDays(perDay = 17))!!, 1e-9)
+    }
+
+    @Test fun fixedCounterNeverReportsACapacityTrend() {
+        // Early days sit at low percents, where rounding the percent down inflates the implied
+        // capacity; late days sit high. A measured counter with these numbers would read "lower".
+        fun dayAt(daysAgo: Int, tenths: Int) = (0 until 12).map { i ->
+            Reading("phone", now - daysAgo * day + i * 10 * 60_000L, tenths / 10, false, "android", remainingUah = 5000 * tenths)
+        }
+        val moving = (16..19).flatMap { dayAt(it, 209) } + (4..7).flatMap { dayAt(it, 900) }
+        assertEquals(Trend.LOWER, CapacityProxy.summarize(moving, now).trend)
+        val fixed = CapacityProxy.summarize(moving + fixedCounterDays(), now)
+        assertEquals(5000.0, fixed.fixedScaleMah!!, 1e-9)
+        assertEquals(Trend.NO_CLEAR_CHANGE, fixed.trend)
+    }
 }

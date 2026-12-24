@@ -274,6 +274,8 @@ class StatsActivity : StyledActivity() {
             })
             if (estimate.estimateMah != null) addView(label(CapacityProxy.readingsCaption(estimate, ::fmt),
                 11.5f, Palette.quiet).apply { setPadding(0, dp(8), 0, 0) })
+            estimate.fixedScaleMah?.let { addView(label(CapacityProxy.fixedScaleCaption(it, ::fmt),
+                11.5f, Palette.quiet).apply { setPadding(0, dp(8), 0, 0) }) }
             addView(label(when (estimate.trend) {
                 Trend.NOT_ENOUGH -> "Not enough readings yet to tell if this is changing."
                 Trend.NO_CLEAR_CHANGE -> "No clear change over the last 30 days."

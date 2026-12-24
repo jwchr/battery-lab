@@ -12,6 +12,8 @@ object Glossary {
 
         entry("Capacity when full", "A charge-counter estimate of full capacity in milliamp-hours (mAh), not certified battery health.",
             "Use the highest positive counter in the latest uninterrupted 100% stretch in the last 30 days. A reading below 100% or a gap over the step allowance breaks the stretch. If it has no usable counter, take the median of remaining mAh times 100 divided by percent for readings at 20% or higher while not charging. Fall back to the longer-run methods if needed.")
+        entry("Fixed counter note", "Shown when the phone's charge counter is only its percent times one fixed number, so the capacity figure is the phone's own setting.",
+            "Needs at least 50 counter readings with 20 different values and 3 separate 100% stretches in the last 30 days. Shown when every 100% stretch peaks at the same value and every reading is a whole number of thousandths of that value.")
         entry("Remaining charge", "Android's estimate of charge left now, distinct from full capacity and factory rated mAh.",
             "The charge counter reports microamp-hours, divided by 1,000 to get remaining mAh.")
         entry("Percent of advertised capacity", "The full-capacity proxy compared with advertised typical mAh, not a state-of-health percentage.",

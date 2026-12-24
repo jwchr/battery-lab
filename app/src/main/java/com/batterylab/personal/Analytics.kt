@@ -301,7 +301,8 @@ object IdleAnalysis {
 
 object HeatExposure {
     val TEMP_BANDS = listOf("<30°C", "30–38°C", ">38°C")
-    val CHARGE_BANDS = listOf("<20%", "20–80%", "80–100%")
+    // Exactly 80% counts in the middle band (matrix below), so the top band is labeled "over 80%".
+    val CHARGE_BANDS = listOf("<20%", "20–80%", ">80%")
 
     /** Hours observed in each [temperature band][charge band] cell, time-weighted by step. */
     fun matrix(readings: List<Reading>, gaps: GapLimits = GapLimits()): Array<DoubleArray> {
@@ -682,7 +683,7 @@ object UpdateImpactAnalysis {
         val aodB = mean(before) { it.aodShare }; val aodA = mean(after) { it.aodShare }
         val dozeB = mean(before) { it.dozeShare }; val dozeA = mean(after) { it.dozeShare }
         val tempB = mean(before) { it.avgTempC }; val tempA = mean(after) { it.avgTempC }
-        fun pct(x: Double) = "${(x * 100).toInt()}%"
+        fun pct(x: Double) = "${(x * 100).roundToInt()}%"
         // Every shift that could explain the change is listed, not just the first one, and
         // temperature and Doze count too (Neon deep review, Nov 26, 2026, 1.P3c).
         val shifts = listOfNotNull(

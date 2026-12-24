@@ -1361,6 +1361,25 @@ class RfLabActivity : StyledActivity() {
 }
 
 /** A hand-drawn trace of dBm over the last two minutes. With no data it states why (R22). */
+/** What the trace box draws and how its dBm axis is scaled; no Android, so it can be tested. */
+internal object TraceScale {
+    const val SPAN_NS = 120_000_000_000L
+
+    /** The points inside the visible span ending at [nowNs]. */
+    fun visible(points: List<TracePoint>, nowNs: Long, spanNs: Long = SPAN_NS): List<TracePoint> =
+        points.filter { nowNs - it.tBootNs <= spanNs }
+
+    /** Bottom and top of the axis in dBm: 3 dB of margin and at least 20 dB tall. Null with no values. */
+    fun range(values: List<Int>): Pair<Int, Int>? {
+        if (values.isEmpty()) return null
+        val lo = values.min() - 3
+        val hi = values.max() + 3
+        if (hi - lo >= 20) return lo to hi
+        val mid = (hi + lo) / 2
+        return (mid - 10) to (mid + 10)
+    }
+}
+
 class TraceView(context: Context, private val points: List<TracePoint>, private val nowNs: Long,
                 private val emptyReason: String?) : View(context) {
     private val d = resources.displayMetrics.density
@@ -1369,36 +1388,37 @@ class TraceView(context: Context, private val points: List<TracePoint>, private 
         style = Paint.Style.STROKE; strokeWidth = 2 * d; color = Palette.navy; strokeJoin = Paint.Join.ROUND
     }
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.quiet; textSize = 11 * d }
-    private val spanNs = 120_000_000_000L
+    private val spanNs = TraceScale.SPAN_NS
 
     init { contentDescription = emptyReason ?: "Signal trace in dBm" }
 
     override fun onDraw(canvas: Canvas) {
         val w = width.toFloat(); val h = height.toFloat()
         canvas.drawRoundRect(0f, 0f, w, h, 8 * d, 8 * d, bg)
-        val values = points.mapNotNull { it.rssiDbm }
-        if (values.isEmpty()) {
+        // Only what is drawn sets the scale: the trace keeps up to 20 minutes, the box shows 2.
+        val shown = TraceScale.visible(points, nowNs)
+        val values = shown.mapNotNull { it.rssiDbm }
+        val range = TraceScale.range(values)
+        if (range == null) {
             text.textAlign = Paint.Align.CENTER
-            canvas.drawText(emptyReason ?: "No readings yet", w / 2, h / 2 + text.textSize / 3, text)
+            canvas.drawText(emptyReason ?: if (points.any { it.rssiDbm != null }) "No readings in the last 2 minutes" else "No readings yet",
+                w / 2, h / 2 + text.textSize / 3, text)
             return
         }
-        var lo = values.min() - 3
-        var hi = values.max() + 3
-        if (hi - lo < 20) { val mid = (hi + lo) / 2; lo = mid - 10; hi = mid + 10 }
+        val (lo, hi) = range
         val top = 8 * d; val bottom = h - 8 * d
         fun x(t: Long) = w * (1f - (nowNs - t).toFloat() / spanNs)
         fun y(v: Int) = bottom - (bottom - top) * (v - lo) / (hi - lo).toFloat()
         val path = Path()
         var open = false
-        for (p in points) {
-            if (nowNs - p.tBootNs > spanNs) continue
+        for (p in shown) {
             val v = p.rssiDbm
             if (v == null) { open = false; continue }
             if (open) path.lineTo(x(p.tBootNs), y(v)) else { path.moveTo(x(p.tBootNs), y(v)); open = true }
         }
         canvas.drawPath(path, line)
         // A lone reading shows as a dot.
-        if (values.size == 1) points.last { it.rssiDbm != null }.let {
+        if (values.size == 1) shown.last { it.rssiDbm != null }.let {
             canvas.drawCircle(x(it.tBootNs), y(it.rssiDbm!!), 2.5f * d, line.apply { style = Paint.Style.FILL })
             line.style = Paint.Style.STROKE
         }

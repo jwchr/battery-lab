@@ -189,6 +189,13 @@ object BatteryMath {
     }
 
     /**
+     * Android's charge counter in µAh, or null for the values that mean "unknown": zero, negative
+     * error codes and Int.MAX_VALUE. Applied when a reading is taken, restored and read back, so the
+     * analysis never subtracts a placeholder from a real value.
+     */
+    fun validChargeCounter(raw: Int?): Int? = raw?.takeIf { it > 0 && it != Int.MAX_VALUE }
+
+    /**
      * Phone capacity implied by Android's charge counter at one reading. Only readings at or above
      * 20% while not charging are used, where the counter-to-percent ratio is most stable.
      */

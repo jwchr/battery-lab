@@ -146,11 +146,21 @@ object ChargeCurves {
             // A plugged-in hold (status NOT_CHARGING = 4, e.g. Samsung's battery protection pausing
             // at 80%) ends the timed charge: hours of holding aren't charging speed.
             if (x.charging != true || x.detail?.status == 4) { close(); continue }
-            if (run.isNotEmpty() && x.timeMs - run.last().timeMs > gaps.stepMs) close()
+            if (run.isNotEmpty() && (x.timeMs - run.last().timeMs > gaps.stepMs || restarted(run.last(), x))) close()
             run += x
         }
         close()
         return out
+    }
+
+    /**
+     * True when the device restarted between two readings. A restart can re-sync a stuck battery
+     * gauge, and the percent then jumps in one step that isn't charging speed.
+     */
+    private fun restarted(a: Reading, b: Reading): Boolean {
+        val before = a.detail?.bootCount ?: return false
+        val after = b.detail?.bootCount ?: return false
+        return before != after
     }
 
     /**

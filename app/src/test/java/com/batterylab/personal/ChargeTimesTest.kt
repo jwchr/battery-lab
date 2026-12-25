@@ -61,4 +61,33 @@ class ChargeTimesTest {
         assertEquals(twentyToFull + 4.0, t.zeroToFull!!.minutes, 1e-9)
         assertFalse(t.zeroToFull!!.measured)
     }
+
+    private fun phone(min: Long, pct: Int, boot: Int?) =
+        Reading("phone", min * M, pct, true, "android", detail = ReadingDetail(bootCount = boot))
+
+    @Test fun aRestartDuringAChargeIsNotTimedAsCharging() {
+        // A normal charge, then one where the gauge sticks low and jumps after a restart.
+        val normal = listOf(phone(0, 15, 7), phone(15, 40, 7), phone(30, 65, 7), phone(45, 90, 7), phone(51, 100, 7))
+        val stuck = listOf(phone(1000, 5, 7), phone(1030, 5, 7), phone(1050, 95, 8), phone(1065, 95, 8))
+        val t = ChargeTimes.analyze(normal + stuck)!!
+        assertEquals(1, t.charges)
+        assertEquals(36.0, t.fastest2080!!, 1e-9)
+        assertEquals(1, t.stepSamples.getValue(20))
+        assertEquals(15, t.last!!.first)
+        assertEquals(1, ChargeCurves.observedCharges(normal + stuck).size)
+    }
+
+    @Test fun chargingBeforeAndAfterARestartStillCounts() {
+        val r = listOf(phone(0, 10, 7), phone(15, 35, 7), phone(20, 40, 8), phone(35, 65, 8), phone(50, 90, 8))
+        val t = ChargeTimes.analyze(r)!!
+        assertEquals(2, t.charges)
+        assertEquals(6.0, t.steps.getValue(20), 1e-9)
+        assertEquals(6.0, t.steps.getValue(70), 1e-9)
+        assertNull(t.fastest2080)
+    }
+
+    @Test fun readingsWithoutARestartCountAreTimedAsBefore() {
+        val r = listOf(phone(0, 10, null), phone(15, 35, 7), phone(30, 60, null), phone(45, 85, 8))
+        assertEquals(36.0, ChargeTimes.analyze(r)!!.fastest2080!!, 1e-9)
+    }
 }

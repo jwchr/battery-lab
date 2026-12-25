@@ -146,7 +146,7 @@ object ChargeCurves {
             // A plugged-in hold (status NOT_CHARGING = 4, e.g. Samsung's battery protection pausing
             // at 80%) ends the timed charge: hours of holding aren't charging speed.
             if (x.charging != true || x.detail?.status == 4) { close(); continue }
-            if (run.isNotEmpty() && (x.timeMs - run.last().timeMs > gaps.stepMs || restarted(run.last(), x))) close()
+            if (run.isNotEmpty() && (x.timeMs - run.last().timeMs > gaps.stepMs || restarted(run, x))) close()
             run += x
         }
         close()
@@ -154,12 +154,15 @@ object ChargeCurves {
     }
 
     /**
-     * True when the device restarted between two readings. A restart can re-sync a stuck battery
-     * gauge, and the percent then jumps in one step that isn't charging speed.
+     * True when the phone restarted since the [run]'s last reading with a boot count. A restart can
+     * re-sync a stuck battery gauge, and the percent then jumps in one step that isn't charging
+     * speed. Phone readings only: Ring and Watch readings carry the phone's boot count, and a
+     * phone restart says nothing about their gauges.
      */
-    private fun restarted(a: Reading, b: Reading): Boolean {
-        val before = a.detail?.bootCount ?: return false
-        val after = b.detail?.bootCount ?: return false
+    private fun restarted(run: List<Reading>, next: Reading): Boolean {
+        if (next.device.substringBefore(':') != "phone") return false
+        val after = next.detail?.bootCount ?: return false
+        val before = run.lastOrNull { it.detail?.bootCount != null }?.detail?.bootCount ?: return false
         return before != after
     }
 

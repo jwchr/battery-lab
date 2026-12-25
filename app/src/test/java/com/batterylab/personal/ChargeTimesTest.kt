@@ -87,7 +87,25 @@ class ChargeTimesTest {
     }
 
     @Test fun readingsWithoutARestartCountAreTimedAsBefore() {
-        val r = listOf(phone(0, 10, null), phone(15, 35, 7), phone(30, 60, null), phone(45, 85, 8))
-        assertEquals(36.0, ChargeTimes.analyze(r)!!.fastest2080!!, 1e-9)
+        val none = listOf(phone(0, 10, null), phone(15, 35, null), phone(30, 60, null), phone(45, 85, null))
+        assertEquals(36.0, ChargeTimes.analyze(none)!!.fastest2080!!, 1e-9)
+        val some = listOf(phone(0, 10, null), phone(15, 35, 7), phone(30, 60, null), phone(45, 85, 7))
+        assertEquals(36.0, ChargeTimes.analyze(some)!!.fastest2080!!, 1e-9)
+    }
+
+    @Test fun aRestartIsSeenAcrossAReadingWithoutACount() {
+        val r = listOf(phone(0, 5, 7), phone(15, 5, null), phone(30, 95, 8), phone(45, 95, 8))
+        assertNull(ChargeTimes.analyze(r))
+    }
+
+    @Test fun aPhoneRestartDoesNotSplitARingOrWatchCharge() {
+        // Their readings carry the phone's boot count, not their own.
+        val r = listOf(phone(0, 10, 7), phone(15, 35, 7), phone(30, 60, 8), phone(45, 85, 8))
+        for (device in listOf("ring", "ring:samsung_widget", "watch:samsung_widget")) {
+            val t = ChargeTimes.analyze(r.map { it.copy(device = device) })!!
+            assertEquals(device, 1, t.charges)
+            assertEquals(device, 36.0, t.fastest2080!!, 1e-9)
+        }
+        assertEquals(2, ChargeTimes.analyze(r.map { it.copy(device = "phone:samsung_widget") })!!.charges)
     }
 }

@@ -89,13 +89,14 @@ class ChargeTimesTest {
     @Test fun readingsWithoutARestartCountAreTimedAsBefore() {
         val none = listOf(phone(0, 10, null), phone(15, 35, null), phone(30, 60, null), phone(45, 85, null))
         assertEquals(36.0, ChargeTimes.analyze(none)!!.fastest2080!!, 1e-9)
-        val some = listOf(phone(0, 10, null), phone(15, 35, 7), phone(30, 60, null), phone(45, 85, 7))
-        assertEquals(36.0, ChargeTimes.analyze(some)!!.fastest2080!!, 1e-9)
     }
 
-    @Test fun aRestartIsSeenAcrossAReadingWithoutACount() {
-        val r = listOf(phone(0, 5, 7), phone(15, 5, null), phone(30, 95, 8), phone(45, 95, 8))
-        assertNull(ChargeTimes.analyze(r))
+    @Test fun aRestartIsSeenAroundAReadingWithoutACount() {
+        // The reading without a count can come before or after the jump.
+        for (middle in listOf(5, 95)) {
+            val r = listOf(phone(0, 5, 7), phone(15, middle, null), phone(30, 95, 8), phone(45, 95, 8))
+            assertNull("middle $middle", ChargeTimes.analyze(r))
+        }
     }
 
     @Test fun aPhoneRestartDoesNotSplitARingOrWatchCharge() {

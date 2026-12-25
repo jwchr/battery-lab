@@ -50,4 +50,34 @@ class CloudRestoreHoldTest {
         assertEquals(null, CloudBackupAgent.triesAfterFutureSkips(clean, tries = 0))
         assertEquals(null, CloudBackupAgent.triesAfterFutureSkips(CsvImportResult(0, 0, emptyMap()), tries = 1))
     }
+
+    /** Runs a backup over a held restore of [heldRows] rows; [duringExport] is what else happens meanwhile. */
+    private fun backUp(heldRows: Int, freshRows: Int, duringExport: (java.io.File) -> Unit = {}): Triple<Int, Boolean, String?> {
+        val dir = java.nio.file.Files.createTempDirectory("hold").toFile()
+        try {
+            fun csv(rows: Int) = "kind,device\n" + "reading,\"phone\"\n".repeat(rows)
+            val file = java.io.File(dir, CloudBackupAgent.FILE)
+            val held = java.io.File(dir, "restore.held")
+            BackupStreams.writeGzip(file.outputStream()) { it.write(csv(heldRows)) }
+            held.writeText("3")
+            val note = CloudBackupAgent.saveSnapshot(dir) { out ->
+                out.write(csv(freshRows))
+                duringExport(held)
+            }
+            assertEquals("no leftover working file", false, java.io.File(dir, CloudBackupAgent.FILE + ".tmp").exists())
+            return Triple(CloudBackupAgent.heldRowsOrNull(file)!!, held.exists(), note)
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun aHoldThatEndsDuringTheBackupStillProtectsTheLongerCopy() {
+        // A restore from Home finished and ended the hold after this export had read the shorter history.
+        val (rows, _, note) = backUp(heldRows = 100, freshRows = 99) { held -> assertTrue(held.delete()) }
+        assertEquals(100, rows)
+        assertEquals("Cloud backup kept the restored copy (local history still shorter)", note)
+    }
+
+    @Test fun theBackupKeepsOrReplacesAHeldCopyByLength() {
+        assertEquals(Triple(100, true, "Cloud backup kept the restored copy (local history still shorter)"), backUp(100, 99))
+        assertEquals(Triple(100, false, null), backUp(100, 100))
+    }
 }

@@ -33,36 +33,19 @@ import java.io.File
 class CloudBackupAgent : BackupAgent() {
 
     /** A phone-to-phone copy has its own limit, which says nothing about the Google backup. */
-    private var phoneToPhone = false
+    @Volatile private var phoneToPhone = false
 
     override fun onFullBackup(data: FullBackupDataOutput) {
         phoneToPhone = data.transportFlags and FLAG_DEVICE_TO_DEVICE_TRANSFER != 0
         if (File(dir(this), PENDING).exists()) { super.onFullBackup(data); return }
         val store = BatteryStore.get(this)
-        val target = File(dir(this), FILE)
-        val staged = File(target.parentFile, "$FILE.tmp")
         try {
-            BackupStreams.writeGzip(staged.outputStream(), store::exportCsv)
-            // Same check as the Drive backup: only a complete, readable archive replaces the last one.
-            val fresh = lineCount(staged)
-            check(fresh >= 1) { "empty archive" }
-            val held = File(dir(this), HELD)
-            val heldRows = if (held.exists() && target.exists()) heldRowsOrNull(target) else null
-            val unreadableHeld = held.exists() && target.exists() && heldRows == null
-            if (heldRows != null && !replacesHeld(heldRows, historyRows(staged))) {
-                store.logProbe("backup", "Cloud backup kept the restored copy (local history still shorter)")
-            } else {
-                if (!staged.renameTo(target)) error("could not replace snapshot")
-                held.delete()
-                if (unreadableHeld) store.logProbe("backup", "Cloud backup replaced a restored copy it couldn't read")
-            }
+            saveSnapshot(dir(this), store::exportCsv)?.let { store.logProbe("backup", it) }
         } catch (e: Exception) {
             store.logProbe("backup", "Cloud backup snapshot failed: ${e.javaClass.simpleName}")
-        } finally {
-            staged.delete()
         }
         // Android drops a backup over its limit (25 MB) without telling anyone; the Home card says so.
-        if (!phoneToPhone) noteFull(this, fullAfterSizing(target.length(), data.quota, isFull(this)))
+        if (!phoneToPhone) noteFull(this, fullAfterSizing(File(dir(this), FILE).length(), data.quota, isFull(this)))
         super.onFullBackup(data)
     }
 
@@ -116,6 +99,28 @@ class CloudBackupAgent : BackupAgent() {
             PollScheduler.prefs(context).edit().putBoolean(FULL, full).commit()
             BatteryStore.get(context).logProbe("backup", if (full) "Android's cloud backup is over its limit and stopped"
                 else "Android's cloud backup fits its limit again")
+        }
+
+        /** Replaces the snapshot in [dir] with a fresh [export], unless a held restore there is longer. Returns what to log, if anything. */
+        internal fun saveSnapshot(dir: File, export: (java.io.Writer) -> Unit): String? {
+            val target = File(dir, FILE)
+            val held = File(dir, HELD)
+            // Asked before the export: a restore from Home can end the hold meanwhile, and this export may predate it.
+            val wasHeld = held.exists() && target.exists()
+            val staged = File(dir, "$FILE.tmp")
+            try {
+                BackupStreams.writeGzip(staged.outputStream(), export)
+                // Same check as the Drive backup: only a complete, readable archive replaces the last one.
+                check(lineCount(staged) >= 1) { "empty archive" }
+                val heldRows = if (wasHeld) heldRowsOrNull(target) else null
+                if (heldRows != null && !replacesHeld(heldRows, historyRows(staged)))
+                    return "Cloud backup kept the restored copy (local history still shorter)"
+                if (!staged.renameTo(target)) error("could not replace snapshot")
+                held.delete()
+                return if (wasHeld && heldRows == null) "Cloud backup replaced a restored copy it couldn't read" else null
+            } finally {
+                staged.delete()
+            }
         }
 
         private fun lineCount(gz: File) = BackupStreams.readGzip(gz.inputStream()) { it.lineSequence().count() }

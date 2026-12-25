@@ -24,8 +24,8 @@ class SilentLimitsTest {
     @Test fun aSampleAheadOfThePhoneClockIsLoggedOnceAndSavedLater() {
         val store = Store()
         val early = now - hour
-        assertEquals(WatchTake.REFUSED, store.take(sample, early))
-        assertEquals(WatchTake.REFUSED, store.take(sample, early, retry = true))
+        assertEquals(WatchTake.TOO_EARLY, store.take(sample, early))
+        assertEquals(WatchTake.TOO_EARLY, store.take(sample, early, retry = true))
         assertEquals(listOf("Watch app sample is ahead of the phone's clock; will try it again"), store.log)
         assertEquals(WatchTake.SAVED, store.take(sample, now, retry = true))
         assertEquals(now, store.saved.single().timeMs)
@@ -43,7 +43,7 @@ class SilentLimitsTest {
     @Test fun anUnusableSampleIsLogged() {
         for (bad in listOf(sample.copy(percent = -1), sample.copy(percent = 101), sample.copy(timeMs = 0))) {
             val store = Store()
-            assertEquals(WatchTake.REFUSED, store.take(bad, now))
+            assertEquals(WatchTake.UNUSABLE, store.take(bad, now))
             assertEquals(listOf("Watch app sample refused: no usable percent or time"), store.log)
         }
     }
@@ -60,13 +60,15 @@ class SilentLimitsTest {
         assertNull(watchQuietNote(now + hour, sample)) // a late sample, older than the newest one
     }
 
-    @Test fun receiverTriesLeftoversAfterEverySampleAndKeepsRefusedOnes() {
+    @Test fun receiverTriesLeftoversAfterEverySampleAndKeepsEarlyOnes() {
         val receiver = source("WatchReceiver")
         val changed = receiver.substringAfter("override fun onDataChanged(").substringBefore("private fun takeLeftovers")
-        assertTrue(changed.contains("takeLeftovers(store)"))
+        assertTrue(changed.substringAfter("return@forEachIsolated").substringAfter("return@forEachIsolated").contains("arrived = true"))
+        assertTrue(changed.contains("if (arrived) try { takeLeftovers(store) }"))
         assertTrue(receiver.contains("getDataItems(all, DataClient.FILTER_PREFIX)"))
         assertTrue(receiver.contains("items.release()"))
-        assertTrue(receiver.contains("if (result != WatchTake.REFUSED && path != \"/batterylab/watch\")"))
+        assertTrue(receiver.contains("query.addOnSuccessListener { it.release() }"))
+        assertTrue(receiver.contains("if (result != WatchTake.TOO_EARLY && path != \"/batterylab/watch\")"))
     }
 
     @Test fun watchAppCountsWhatArrived() {
@@ -90,7 +92,7 @@ class SilentLimitsTest {
         assertEquals("Unusual", latestTitle("Unusual", 5, 5))
         assertEquals("Unusual (latest 5 of 9)", latestTitle("Unusual", 9, 5))
         assertNull(olderNote(12, 12, "entries", "Kept."))
-        assertEquals("3 older entries not shown. Kept.", olderNote(15, 12, "entries", "Kept."))
+        assertEquals("Older entries not shown: 3. Kept.", olderNote(15, 12, "entries", "Kept."))
     }
 
     @Test fun homeSaysWhenAndroidsOwnBackupStopped() {
@@ -104,11 +106,23 @@ class SilentLimitsTest {
         assertEquals("Check", backupCardText(false, 0, null, false, null, now, problem).tag)
         // A restore that ran out of tries matters more: history is missing from this phone.
         assertTrue(cloudProblemText(restoreHeld = true, full = true)!!.contains("couldn't bring all your history back"))
-        assertFalse(CloudBackupAgent.overQuota(25, 25))
-        assertTrue(CloudBackupAgent.overQuota(26, 25))
-        assertFalse(CloudBackupAgent.overQuota(26, 0)) // no limit given
-        assertTrue(source("CloudBackupAgent").contains("noteSize(this, target.length(), data.quota)"))
         assertTrue(source("MainActivity").contains("System.currentTimeMillis(), l.cloudProblem)"))
+    }
+
+    @Test fun theOverLimitNoteNeitherClearsWronglyNorFlickers() {
+        val limit = 25L * 1024 * 1024
+        for (was in listOf(true, false)) {
+            assertTrue(CloudBackupAgent.fullAfterSizing(limit + 1, limit, was))
+            assertFalse(CloudBackupAgent.fullAfterSizing(limit / 2, limit, was))
+            // Just under the limit, no limit given, a phone-to-phone copy or no snapshot: the last answer stands.
+            assertEquals(was, CloudBackupAgent.fullAfterSizing(limit - 500, limit, was))
+            assertEquals(was, CloudBackupAgent.fullAfterSizing(limit + 1, 0, was))
+            assertEquals(was, CloudBackupAgent.fullAfterSizing(limit + 1, Long.MAX_VALUE, was))
+            assertEquals(was, CloudBackupAgent.fullAfterSizing(0, limit, was))
+        }
+        val agent = source("CloudBackupAgent")
+        assertTrue(agent.contains("if (data.transportFlags and FLAG_DEVICE_TO_DEVICE_TRANSFER == 0)\n            noteFull("))
+        assertTrue(agent.substringAfter("override fun onQuotaExceeded(").substringBefore("override fun").contains("noteFull(this, true)"))
     }
 
     @Test fun aJournalNoteCannotBeTypedLongerThanWhatIsSaved() {

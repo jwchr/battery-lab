@@ -106,33 +106,30 @@ object WatchReporter {
         // One item per sample: with a single shared path, every sample taken while the phone was
         // out of range overwrote the last, and only the newest ever reached it.
         val now = System.currentTimeMillis()
+        val counts = runCounts(context)
+        val sending = counts.now()
         val request = PutDataMapRequest.create("/batterylab/watch/$now").apply {
             dataMap.putLong("time_ms", now)
             dataMap.putInt("percent", percent)
             dataMap.putBoolean("charging", charging)
             dataMap.putString("model", Build.MODEL)
             // How the app has run since its last sample, so the phone can note why it was quiet.
-            for (key in RUN_COUNTS) dataMap.putInt(key, prefs(context).getInt(key, 0))
+            for ((key, count) in sending) dataMap.putInt(key, count)
             dataMap.putInt("bucket", standbyBucket(context))
             dataMap.putLong("up_ms", SystemClock.elapsedRealtime())
         }.asPutDataRequest().apply { if (urgent) setUrgent() }
         finishWhenDone(Wearable.getDataClient(context).putDataItem(request), context.mainExecutor) { outcome ->
-            if (outcome == SendOutcome.SENT)
-                prefs(context).edit().apply { RUN_COUNTS.forEach { putInt(it, 0) } }.apply()
+            if (outcome == SendOutcome.SENT) counts.delivered(sending)
             finish(outcome)
         }
     }
 
-    internal const val RUNS = "runs"
-    internal const val RUNS_FAILED = "failed"
-    internal const val RUNS_STOPPED = "stopped"
-    internal val RUN_COUNTS = listOf(RUNS, RUNS_FAILED, RUNS_STOPPED)
-
     internal fun prefs(context: Context) = context.getSharedPreferences("watch_job", Context.MODE_PRIVATE)
 
-    /** Adds one to a count that goes out with the next sample. Main thread only, like every job callback here. */
-    internal fun count(context: Context, key: String) =
-        prefs(context).let { it.edit().putInt(key, it.getInt(key, 0) + 1).apply() }
+    /** Main thread only, like every job callback here. */
+    internal fun runCounts(context: Context) = prefs(context).let { prefs ->
+        RunCounts({ prefs.getInt(it, 0) }, { key, count -> prefs.edit().putInt(key, count).apply() })
+    }
 
     /** How freely Wear OS lets this app run (10 = most, 45 = least), or -1 when it won't say. */
     private fun standbyBucket(context: Context): Int = try {
@@ -161,17 +158,33 @@ object WatchReporter {
     internal fun retriesAfter(retry: Boolean, retriesSoFar: Int): Int = if (retry) retriesSoFar + 1 else 0
 }
 
+/** Runs, failures and stops since the last delivered sample. The phone reads these names. */
+internal class RunCounts(private val read: (String) -> Int, private val write: (String, Int) -> Unit) {
+    fun add(key: String) = write(key, read(key) + 1)
+    fun now(): Map<String, Int> = ALL.associateWith(read)
+    /** Takes off only what that sample carried: a stop while it was on its way goes out with the next one. */
+    fun delivered(sent: Map<String, Int>) = sent.forEach { (key, count) -> write(key, (read(key) - count).coerceAtLeast(0)) }
+
+    companion object {
+        const val RUNS = "runs"
+        const val FAILED = "failed"
+        const val STOPPED = "stopped"
+        val ALL = listOf(RUNS, FAILED, STOPPED)
+    }
+}
+
 class WatchBatteryJob : JobService() {
     private val jobs = ConcurrentHashMap<Int, JobFinishGate>()
 
     override fun onStartJob(params: JobParameters): Boolean {
         val gate = JobFinishGate()
         jobs.put(params.jobId, gate)?.stop()
-        WatchReporter.count(this, WatchReporter.RUNS)
+        WatchReporter.runCounts(this).add(RunCounts.RUNS)
         WatchReporter.send(this) { outcome ->
-            if (outcome != SendOutcome.SENT) WatchReporter.count(this, WatchReporter.RUNS_FAILED)
             try {
                 gate.finish {
+                    // Inside the gate: a run Android stopped is already counted as stopped.
+                    if (outcome != SendOutcome.SENT) WatchReporter.runCounts(this).add(RunCounts.FAILED)
                     val prefs = WatchReporter.prefs(this)
                     val soFar = prefs.getInt(RETRIES, 0)
                     val retry = WatchReporter.retryAgain(outcome, soFar)
@@ -187,7 +200,7 @@ class WatchBatteryJob : JobService() {
     /** A stopped send is not retried: its item may still be written, and a retry would add a second sample. */
     override fun onStopJob(params: JobParameters): Boolean {
         jobs.remove(params.jobId)?.stop()
-        WatchReporter.count(this, WatchReporter.RUNS_STOPPED)
+        WatchReporter.runCounts(this).add(RunCounts.STOPPED)
         // Not retried, so the regular schedule resumes and the next failure starts a fresh count.
         WatchReporter.prefs(this).edit().putInt(RETRIES, 0).apply()
         return false

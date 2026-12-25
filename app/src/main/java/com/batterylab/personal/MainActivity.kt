@@ -1343,7 +1343,7 @@ class MainActivity : StyledActivity() {
                         try {
                             Background.io.submit(java.util.concurrent.Callable {
                                 copy.inputStream().use { BackupStreams.readMaybeGzip(it, store::importCsv) }
-                                    .also { PollScheduler.afterImport(app, store) }
+                                    .also { PollScheduler.afterImport(app, store); CloudBackupAgent.releaseHold(app, store) }
                             }).get()
                         } catch (e: java.util.concurrent.ExecutionException) {
                             throw (e.cause as? Exception) ?: e

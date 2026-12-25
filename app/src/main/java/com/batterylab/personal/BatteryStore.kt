@@ -731,6 +731,10 @@ class BatteryStore private constructor(context: Context) :
         }
     }
 
+    /** Reading and experiment rows, as [exportCsv] would write them. */
+    fun historyRowCount(): Int = readableDatabase.rawQuery(
+        "SELECT (SELECT COUNT(*) FROM readings) + (SELECT COUNT(*) FROM experiments)", null).use { it.moveToFirst(); it.getInt(0) }
+
     fun exportCsv(out: Writer) {
         val iso = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
         fun utc(ms: Long) = iso.format(Date(ms))
@@ -1026,7 +1030,7 @@ class BatteryStore private constructor(context: Context) :
         /** baseline/monitoring: Ring Bluetooth polling off vs on. ring_alone/ring_with_watch: Samsung's synergy claim. */
         val EXPERIMENT_MODES = listOf("baseline", "monitoring", "ring_alone", "ring_with_watch")
         private const val PROBE_KEEP = 3000L
-        /** The journal box stops typing here, so a typed note is cut later. */
+        /** The journal box stops typing here, so a typed note is never cut later. */
         const val JOURNAL_TITLE_MAX = 200
         private val CSV_HEAD = listOf("kind", "device", "mode_or_source", "timestamp_utc", "percentage", "charging",
             "temp_c", "voltage_mv", "remaining_uah", "end_timestamp_utc", "end_percentage", "drop_pp_per_hour")

@@ -12,6 +12,7 @@ import com.google.android.gms.wearable.Wearable
 import com.google.android.gms.wearable.WearableListenerService
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 internal fun validWatchTimestamp(timeMs: Long, nowMs: Long): Boolean =
     timeMs > 0 && timeMs - nowMs <= 10 * 60_000L
@@ -20,15 +21,18 @@ internal fun validWatchTimestamp(timeMs: Long, nowMs: Long): Boolean =
 class WatchReceiver : WearableListenerService() {
     override fun onDataChanged(events: DataEventBuffer) {
         val store = BatteryStore.get(this)
+        var arrived = false
         forEachIsolated(events, onError = { _, error -> noteFailure(store, error) }) { event ->
             // Each sample has its own path (/batterylab/watch/<time>); older watch builds use
             // the single /batterylab/watch item.
             val path = event.dataItem.uri.path ?: return@forEachIsolated
             if (event.type != DataEvent.TYPE_CHANGED ||
                 (path != "/batterylab/watch" && !path.startsWith(SAMPLES))) return@forEachIsolated
+            arrived = true
             take(store, event.dataItem, path, retry = false)
         }
-        try { takeLeftovers(store) } catch (error: Exception) { noteFailure(store, error) }
+        // Not for the echoes of our own deletes.
+        if (arrived) try { takeLeftovers(store) } catch (error: Exception) { noteFailure(store, error) }
     }
 
     /**
@@ -38,7 +42,11 @@ class WatchReceiver : WearableListenerService() {
      */
     private fun takeLeftovers(store: BatteryStore) {
         val all = Uri.Builder().scheme("wear").authority("*").path(SAMPLES).build()
-        val items = Tasks.await(Wearable.getDataClient(this).getDataItems(all, DataClient.FILTER_PREFIX), 10, TimeUnit.SECONDS)
+        val query = Wearable.getDataClient(this).getDataItems(all, DataClient.FILTER_PREFIX)
+        val items = try { Tasks.await(query, 10, TimeUnit.SECONDS) } catch (error: TimeoutException) {
+            query.addOnSuccessListener { it.release() } // an answer that comes too late still holds memory
+            throw error
+        }
         try {
             var saved = 0
             forEachIsolated(items, onError = { _, error -> noteFailure(store, error) }) { item ->
@@ -57,8 +65,8 @@ class WatchReceiver : WearableListenerService() {
         val result = takeWatchSample(sample, System.currentTimeMillis(), retry,
             previousMs = { store.latestFrom(it.device, it.source)?.timeMs }, save = store::appendIfNew,
             log = { bestEffort { store.logProbe(WATCH_APP, it) } })
-        // Stored: remove the sample so the watch's backlog doesn't grow. A refused one stays.
-        if (result != WatchTake.REFUSED && path != "/batterylab/watch") Wearable.getDataClient(this).deleteDataItems(item.uri)
+        // Done with it: remove the sample so the watch's backlog doesn't grow. An early one stays for later.
+        if (result != WatchTake.TOO_EARLY && path != "/batterylab/watch") Wearable.getDataClient(this).deleteDataItems(item.uri)
         return result == WatchTake.SAVED
     }
 
@@ -80,17 +88,20 @@ internal data class WatchSample(val percent: Int, val timeMs: Long, val model: S
                                 val runs: Int = -1, val failed: Int = -1, val stopped: Int = -1,
                                 val bucket: Int = -1, val upMs: Long = -1L)
 
-internal enum class WatchTake { SAVED, ALREADY_SAVED, REFUSED }
+internal enum class WatchTake { SAVED, ALREADY_SAVED, TOO_EARLY, UNUSABLE }
 
 /** Saves one sample. A refusal or a long silence before it is logged, so neither passes unseen. */
 internal fun takeWatchSample(sample: WatchSample, nowMs: Long, retry: Boolean, previousMs: (Reading) -> Long?,
                              save: (Reading) -> Boolean, log: (String) -> Unit): WatchTake {
     val reading = watchReading(sample.percent, sample.timeMs, sample.model, sample.charging, nowMs)
     if (reading == null) {
+        if (sample.percent !in 0..100 || sample.timeMs <= 0) {
+            log("Watch app sample refused: no usable percent or time")
+            return WatchTake.UNUSABLE
+        }
         // Logged once, when it arrives, not on every later try.
-        if (!retry) log(if (sample.percent in 0..100 && sample.timeMs > 0) "Watch app sample is ahead of the phone's clock; will try it again"
-            else "Watch app sample refused: no usable percent or time")
-        return WatchTake.REFUSED
+        if (!retry) log("Watch app sample is ahead of the phone's clock; will try it again")
+        return WatchTake.TOO_EARLY
     }
     val previous = previousMs(reading)
     if (!save(reading)) return WatchTake.ALREADY_SAVED

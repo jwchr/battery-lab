@@ -59,7 +59,7 @@ internal fun latestTitle(title: String, total: Int, shown: Int): String =
 
 /** The line under a cut list; null when nothing was left out. */
 internal fun olderNote(total: Int, shown: Int, what: String, kept: String): String? =
-    if (total > shown) "${total - shown} older $what not shown. $kept" else null
+    if (total > shown) "Older $what not shown: ${total - shown}. $kept" else null
 
 internal fun watchAppText(s: WatchAppSamples): String =
     "Watch app: ${s.seen} of about ${s.expected} samples arrived in the last ${if (s.days == 1) "day" else "${s.days} days"}, " +

@@ -93,7 +93,7 @@ object Glossary {
             "The usual level is the rounded middle starting percent of watched charging runs, not necessarily the true plug-in level. Show this tile only for a usual level from 1% through 90%. Estimate its time with the same direct-duration and 10-point-step rules as the other charging tiles.")
         for (lo in 0..90 step 10) {
             entry("$lo to ${lo + 10}% step", "Typical minutes for this 10-point part of a charge, for each device.",
-                "Use watched charging runs that cover both levels and estimate the exact crossing times between readings. Sort their durations and take the middle, averaging the two middle values for an even count. The caption counts charges covering this step; gaps beyond the step allowance and a reported charging pause end runs.")
+                "Use watched charging runs that cover both levels and estimate the exact crossing times between readings. Sort their durations and take the middle, averaging the two middle values for an even count. The caption counts charges covering this step; gaps beyond the step allowance, a reported charging pause and, for the phone only, a phone restart end runs.")
         }
         entry("Charge sample labels", "Whether a time was directly observed, added from steps, or partly estimated.",
             "A measured charge count means that many runs covered the full span. Added up from 10% steps means all parts were measured but no full-span sample was used. Estimate means an unseen low-end part borrowed a higher step's time.")

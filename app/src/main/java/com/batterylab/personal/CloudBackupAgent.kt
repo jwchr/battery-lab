@@ -32,32 +32,27 @@ import java.io.File
  */
 class CloudBackupAgent : BackupAgent() {
 
+    /** A phone-to-phone copy has its own limit, which says nothing about the Google backup. */
+    @Volatile private var phoneToPhone = false
+
     override fun onFullBackup(data: FullBackupDataOutput) {
+        phoneToPhone = data.transportFlags and FLAG_DEVICE_TO_DEVICE_TRANSFER != 0
         if (File(dir(this), PENDING).exists()) { super.onFullBackup(data); return }
         val store = BatteryStore.get(this)
-        val target = File(dir(this), FILE)
-        val staged = File(target.parentFile, "$FILE.tmp")
         try {
-            BackupStreams.writeGzip(staged.outputStream(), store::exportCsv)
-            // Same check as the Drive backup: only a complete, readable archive replaces the last one.
-            val fresh = lineCount(staged)
-            check(fresh >= 1) { "empty archive" }
-            val held = File(dir(this), HELD)
-            val heldRows = if (held.exists() && target.exists()) heldRowsOrNull(target) else null
-            val unreadableHeld = held.exists() && target.exists() && heldRows == null
-            if (heldRows != null && !replacesHeld(heldRows, historyRows(staged))) {
-                store.logProbe("backup", "Cloud backup kept the restored copy (local history still shorter)")
-            } else {
-                if (!staged.renameTo(target)) error("could not replace snapshot")
-                held.delete()
-                if (unreadableHeld) store.logProbe("backup", "Cloud backup replaced a restored copy it couldn't read")
-            }
+            saveSnapshot(dir(this), store::exportCsv)?.let { store.logProbe("backup", it) }
         } catch (e: Exception) {
             store.logProbe("backup", "Cloud backup snapshot failed: ${e.javaClass.simpleName}")
-        } finally {
-            staged.delete()
         }
+        // Android drops a backup over its limit (25 MB) without telling anyone; the Home card says so.
+        if (!phoneToPhone) noteFull(this, fullAfterSizing(File(dir(this), FILE).length(), data.quota, isFull(this)))
         super.onFullBackup(data)
+    }
+
+    /** Android calls this instead of saving when the backup [onFullBackup] just sent is over its limit. */
+    override fun onQuotaExceeded(backupDataBytes: Long, quotaBytes: Long) {
+        super.onQuotaExceeded(backupDataBytes, quotaBytes)
+        if (!phoneToPhone) noteFull(this, true)
     }
 
     override fun onRestoreFinished() {
@@ -76,6 +71,57 @@ class CloudBackupAgent : BackupAgent() {
         private const val PENDING = "import.pending"
         private const val HELD = "restore.held"
         private const val MAX_TRIES = 3
+
+        private const val FULL = "cloud_backup_full"
+
+        /** Room for what Android adds around the snapshot (headers, app details), counted in its limit too. */
+        internal const val QUOTA_ROOM = 1_000_000L
+
+        /**
+         * Whether the backup is over its limit, judged from the snapshot's size before Android sends it.
+         * Close to the limit, or with no limit given, the size can't tell, so the last answer stands.
+         */
+        internal fun fullAfterSizing(bytes: Long, quota: Long, wasFull: Boolean): Boolean = when {
+            bytes <= 0 || quota <= 0 || quota == Long.MAX_VALUE -> wasFull
+            bytes > quota -> true
+            bytes <= quota - QUOTA_ROOM -> false
+            else -> wasFull
+        }
+
+        /** What Home should say about Android's own backup, or null when it is fine. */
+        fun problem(context: Context): String? = cloudProblemText(File(dir(context), HELD).exists(), isFull(context))
+
+        private fun isFull(context: Context) = PollScheduler.prefs(context).getBoolean(FULL, false)
+
+        private fun noteFull(context: Context, full: Boolean) = bestEffort {
+            if (full == isFull(context)) return@bestEffort
+            // commit, not apply: Android may end this process as soon as the backup is done.
+            PollScheduler.prefs(context).edit().putBoolean(FULL, full).commit()
+            BatteryStore.get(context).logProbe("backup", if (full) "Android's cloud backup is over its limit and stopped"
+                else "Android's cloud backup fits its limit again")
+        }
+
+        /** Replaces the snapshot in [dir] with a fresh [export], unless a held restore there is longer. Returns what to log, if anything. */
+        internal fun saveSnapshot(dir: File, export: (java.io.Writer) -> Unit): String? {
+            val target = File(dir, FILE)
+            val held = File(dir, HELD)
+            // Asked before the export: a restore from Home can end the hold meanwhile, and this export may predate it.
+            val wasHeld = held.exists() && target.exists()
+            val staged = File(dir, "$FILE.tmp")
+            try {
+                BackupStreams.writeGzip(staged.outputStream(), export)
+                // Same check as the Drive backup: only a complete, readable archive replaces the last one.
+                check(lineCount(staged) >= 1) { "empty archive" }
+                val heldRows = if (wasHeld) heldRowsOrNull(target) else null
+                if (heldRows != null && !replacesHeld(heldRows, historyRows(staged)))
+                    return "Cloud backup kept the restored copy (local history still shorter)"
+                if (!staged.renameTo(target)) error("could not replace snapshot")
+                held.delete()
+                return if (wasHeld && heldRows == null) "Cloud backup replaced a restored copy it couldn't read" else null
+            } finally {
+                staged.delete()
+            }
+        }
 
         private fun lineCount(gz: File) = BackupStreams.readGzip(gz.inputStream()) { it.lineSequence().count() }
 
@@ -118,26 +164,47 @@ class CloudBackupAgent : BackupAgent() {
         internal fun triesAfterFutureSkips(result: CsvImportResult, tries: Int): Int? =
             if ((result.skippedByReason[CsvImportSkip.TOO_FAR_IN_FUTURE] ?: 0) > 0) tries + 1 else null
 
+        /** Out of tries: stops importing but holds the restored file as the cloud copy (see onFullBackup). */
+        private fun hold(context: Context, store: BatteryStore, marker: File, tries: Int) {
+            bestEffort {
+                // Keep the pending marker if the hold could not be written.
+                File(dir(context), HELD).writeText(tries.toString())
+                marker.delete()
+            }
+            bestEffort { store.logProbe("backup", "Cloud restore gave up after $tries tries") }
+        }
+
+        /** Saves the try count. The last try holds the file right away, so Home says so without waiting. */
+        private fun countTry(context: Context, store: BatteryStore, marker: File, tries: Int) {
+            bestEffort { marker.writeText(tries.toString()) }
+            if (tries >= MAX_TRIES) hold(context, store, marker, tries)
+        }
+
+        /**
+         * After the user restores a backup from Home: once this phone has as much history as the held copy,
+         * the hold and its note on Home are done. Call on [Background.io].
+         */
+        fun releaseHold(context: Context, store: BatteryStore) = bestEffort {
+            val held = File(dir(context), HELD)
+            if (!held.exists()) return@bestEffort
+            val file = File(dir(context), FILE)
+            val heldRows = if (file.exists()) heldRowsOrNull(file) else null
+            if (heldRows == null || replacesHeld(heldRows, store.historyRowCount())) held.delete()
+        }
+
         private fun dir(context: Context) = File(context.filesDir, DIR).apply { mkdirs() }
 
         /** Imports a restored history if one is waiting. Call on [Background.io]. */
         fun importPending(context: Context) {
+            if (File(dir(context), PENDING).exists()) importPending(context, BatteryStore.get(context))
+        }
+
+        internal fun importPending(context: Context, store: BatteryStore) {
             val marker = File(dir(context), PENDING)
-            if (!marker.exists()) return
             val file = File(dir(context), FILE)
-            val store = BatteryStore.get(context)
             val tries = marker.readText().trim().toIntOrNull() ?: 0
-            if (!file.exists() || tries >= MAX_TRIES) {
-                // Out of tries: stop importing, but keep the restored file in place as the cloud copy
-                // until the local history catches up (see onFullBackup), so it isn't overwritten.
-                bestEffort {
-                    // Keep the pending marker if the hold could not be written.
-                    if (file.exists()) File(dir(context), HELD).writeText(tries.toString())
-                    marker.delete()
-                }
-                if (tries >= MAX_TRIES) bestEffort { store.logProbe("backup", "Cloud restore gave up after $tries tries") }
-                return
-            }
+            if (!file.exists()) { bestEffort { marker.delete() }; return }
+            if (tries >= MAX_TRIES) { hold(context, store, marker, tries); return }
             // Only a failure counts as a try: a process killed mid-import keeps its committed
             // progress and simply carries on next time.
             try {
@@ -147,7 +214,7 @@ class CloudBackupAgent : BackupAgent() {
                 // written, keep the old marker anyway: deleting it would let a shorter local history
                 // replace the cloud copy (re-importing is harmless, since imports skip duplicates).
                 val retryTries = triesAfterFutureSkips(result, tries)
-                if (retryTries == null) marker.delete() else bestEffort { marker.writeText(retryTries.toString()) }
+                if (retryTries == null) marker.delete() else countTry(context, store, marker, retryTries)
                 PollScheduler.afterImport(context, store)
                 val skipped = result.skippedByReason.entries.joinToString { (reason, count) -> "$count ${reason.description}" }
                 val summary = "Cloud restore imported $readings readings, $experiments experiments"
@@ -158,7 +225,7 @@ class CloudBackupAgent : BackupAgent() {
                 }
                 store.logProbe("backup", (if (skipped.isEmpty()) summary else "$summary. Skipped ${result.skippedRows} rows ($skipped).") + retry)
             } catch (e: Throwable) {
-                bestEffort { marker.writeText((tries + 1).toString()) }
+                countTry(context, store, marker, tries + 1)
                 val detail = if (e is BackupLimitException) e.message else e.javaClass.simpleName
                 bestEffort { store.logProbe("backup", "Cloud restore failed: $detail") }
             }

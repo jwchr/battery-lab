@@ -327,6 +327,51 @@ class BatteryStorePersistenceTest {
         assertEquals(marked, backup())
     }
 
+    /** Home used to take the newest 40 tests of every device, then keep the Ring's. */
+    @Test fun manyNewerPhoneTestsDoNotHideOlderRingTests() {
+        fun add(device: String, startMs: Long) = store.writableDatabase.execSQL(
+            "INSERT INTO experiments(device,mode,start_ms,start_pct,end_ms,end_pct) VALUES(?,'baseline',?,50,?,40)",
+            arrayOf<Any>(device, startMs, startMs + 10))
+        repeat(3) { add("ring:sample", 1_000L + it * 100) }
+        repeat(45) { add("phone", 10_000L + it * 100) }
+        assertEquals(listOf(1_200L, 1_100L, 1_000L), store.experimentsOn("ring:sample").map { it.startMs })
+        assertEquals(45, store.experimentsOn("phone").size)
+    }
+
+    @Test fun homeSaysACloudRestoreGaveUpUntilTheHistoryIsBack() {
+        val files = File(dir, "files").apply { mkdirs() }
+        val phone = object : ContextWrapper(context) {
+            override fun getFilesDir(): File = files
+            override fun getSharedPreferences(name: String, mode: Int) = super.getSharedPreferences("test_hold_$name", mode)
+        }
+        val now = System.currentTimeMillis()
+        fun add(s: BatteryStore, timeMs: Long) = s.writableDatabase.execSQL(
+            "INSERT INTO readings(device,time_ms,percent,source) VALUES('phone',?,50,'android')", arrayOf<Any>(timeMs))
+        // The backup holds one reading dated ahead of this phone's clock, so each import leaves one out.
+        val old = newStore()
+        listOf(now - 7_200_000, now - 3_600_000, now + 3 * 86_400_000L).forEach { add(old, it) }
+        val cloud = File(files, "cloud").apply { mkdirs() }
+        File(cloud, "history.csv.gz").writeBytes(gzip(backup(old)))
+        val marker = File(cloud, "import.pending").apply { writeText("0") }
+        repeat(2) {
+            CloudBackupAgent.importPending(phone, store)
+            assertTrue(marker.exists())
+            assertNull(CloudBackupAgent.problem(phone))
+        }
+        // The last try says so at once, without waiting for another check.
+        CloudBackupAgent.importPending(phone, store)
+        assertFalse(marker.exists())
+        assertTrue(CloudBackupAgent.problem(phone)!!.contains("Restore your Drive backup"))
+        // A restore that still leaves history missing keeps the note; one that fills it in clears it.
+        assertEquals(2, store.historyRowCount())
+        CloudBackupAgent.releaseHold(phone, store)
+        assertNotNull(CloudBackupAgent.problem(phone))
+        add(store, now)
+        CloudBackupAgent.releaseHold(phone, store)
+        assertNull(CloudBackupAgent.problem(phone))
+        assertTrue(File(cloud, "history.csv.gz").exists())
+    }
+
     @Test fun restoringTheSameMarksDoesNotHideNewRowsWithTheSameKey() {
         seed()
         val original = store.activeExperiment()!!

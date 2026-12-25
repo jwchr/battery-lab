@@ -85,8 +85,8 @@ class RestoreRemovalTest {
         val poll = source("BatteryPollService")
         assertTrue(poll.bodyOf("abandonOverdueTest").contains("store.activeExperiment()"))
         assertTrue(poll.bodyOf("afterImport").contains("store.activeExperiment()"))
-        assertTrue(source("MainActivity").contains("store.experiments(40)"))
-        assertTrue(source("StatsActivity").contains("store.journal(40)"))
+        assertTrue(source("MainActivity").contains("store.experimentsOn(ringId)"))
+        assertTrue(source("StatsActivity").contains("store.journal(Int.MAX_VALUE)"))
     }
 
     @Test fun restoreAndBackupReadAllRowsAndRestoreUsesGuardedUpdates() {

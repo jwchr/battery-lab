@@ -32,7 +32,9 @@ internal fun experimentStatusText(result: ExperimentResult): String {
 internal data class BackupCardText(val title: String, val tag: String?, val text: String)
 
 internal fun backupCardText(backupOn: Boolean, failCount: Int, lastSavedText: String?, singleFile: Boolean,
-                            lastSavedMs: Long?, nowMs: Long): BackupCardText {
+                            lastSavedMs: Long?, nowMs: Long, cloudProblem: String? = null): BackupCardText {
+    if (cloudProblem != null) return backupCardText(backupOn, failCount, lastSavedText, singleFile, lastSavedMs, nowMs)
+        .let { it.copy(tag = "Check", text = "${it.text} $cloudProblem") }
     if (!backupOn) return BackupCardText("Keep a copy in Google Drive.", null,
         "Pick a folder in Google Drive once; Battery Lab saves your full history there about twice a day " +
             "and keeps the last ${DriveBackup.KEEP} copies. Your history otherwise lives only on this phone.")
@@ -49,6 +51,25 @@ internal fun backupCardText(backupOn: Boolean, failCount: Int, lastSavedText: St
         "the last ${DriveBackup.KEEP} copies, so a failed save can't erase the good one."
     else "The newest ${DriveBackup.KEEP} copies are kept."
     return BackupCardText("Backing up to your Drive.", "On", "$status $retention")
+}
+
+/** "Unusual" when everything fits, "Unusual (latest 5 of 9)" when the list below is cut. */
+internal fun latestTitle(title: String, total: Int, shown: Int): String =
+    if (total > shown) "$title (latest $shown of $total)" else title
+
+/** The line under a cut list; null when nothing was left out. */
+internal fun olderNote(total: Int, shown: Int, what: String, kept: String): String? =
+    if (total > shown) "Older $what not shown: ${total - shown}. $kept" else null
+
+internal fun watchAppText(s: WatchAppSamples): String =
+    "Watch app: ${s.seen} of about ${s.expected} samples arrived in the last ${if (s.days == 1) "day" else "${s.days} days"}, " +
+        "longest quiet stretch ${String.format(Locale.US, "%.1f", s.longestQuietMs / 3_600_000.0)} h. It is quiet while the Watch is off."
+
+internal fun cloudProblemText(restoreHeld: Boolean, full: Boolean): String? = when {
+    restoreHeld -> "Android's own Google backup couldn't bring all your history back to this phone. " +
+        "Restore your Drive backup to fill it in."
+    full -> "Android's own Google backup has stopped: your history is now over its size limit."
+    else -> null
 }
 
 internal fun readingSourceLabel(source: String?): String = when (source) {

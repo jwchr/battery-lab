@@ -32,7 +32,11 @@ import java.io.File
  */
 class CloudBackupAgent : BackupAgent() {
 
+    /** A phone-to-phone copy has its own limit, which says nothing about the Google backup. */
+    private var phoneToPhone = false
+
     override fun onFullBackup(data: FullBackupDataOutput) {
+        phoneToPhone = data.transportFlags and FLAG_DEVICE_TO_DEVICE_TRANSFER != 0
         if (File(dir(this), PENDING).exists()) { super.onFullBackup(data); return }
         val store = BatteryStore.get(this)
         val target = File(dir(this), FILE)
@@ -58,16 +62,14 @@ class CloudBackupAgent : BackupAgent() {
             staged.delete()
         }
         // Android drops a backup over its limit (25 MB) without telling anyone; the Home card says so.
-        // A phone-to-phone copy has its own limit, which says nothing about the Google backup.
-        if (data.transportFlags and FLAG_DEVICE_TO_DEVICE_TRANSFER == 0)
-            noteFull(this, fullAfterSizing(target.length(), data.quota, isFull(this)))
+        if (!phoneToPhone) noteFull(this, fullAfterSizing(target.length(), data.quota, isFull(this)))
         super.onFullBackup(data)
     }
 
-    /** Android calls this instead of saving when the backup is over its limit. */
+    /** Android calls this instead of saving when the backup [onFullBackup] just sent is over its limit. */
     override fun onQuotaExceeded(backupDataBytes: Long, quotaBytes: Long) {
         super.onQuotaExceeded(backupDataBytes, quotaBytes)
-        noteFull(this, true)
+        if (!phoneToPhone) noteFull(this, true)
     }
 
     override fun onRestoreFinished() {

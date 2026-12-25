@@ -121,8 +121,11 @@ class SilentLimitsTest {
             assertEquals(was, CloudBackupAgent.fullAfterSizing(0, limit, was))
         }
         val agent = source("CloudBackupAgent")
-        assertTrue(agent.contains("if (data.transportFlags and FLAG_DEVICE_TO_DEVICE_TRANSFER == 0)\n            noteFull("))
-        assertTrue(agent.substringAfter("override fun onQuotaExceeded(").substringBefore("override fun").contains("noteFull(this, true)"))
+        val backup = agent.substringAfter("override fun onFullBackup(").substringBefore("override fun")
+        // Set before the early return for a waiting restore, since Android may report the limit after that too.
+        assertTrue(backup.indexOf("phoneToPhone = data.transportFlags and FLAG_DEVICE_TO_DEVICE_TRANSFER != 0") in 0 until backup.indexOf("return"))
+        assertTrue(backup.contains("if (!phoneToPhone) noteFull(this, fullAfterSizing("))
+        assertTrue(agent.substringAfter("override fun onQuotaExceeded(").substringBefore("override fun").contains("if (!phoneToPhone) noteFull(this, true)"))
     }
 
     @Test fun aJournalNoteCannotBeTypedLongerThanWhatIsSaved() {

@@ -12,7 +12,6 @@ import com.google.android.gms.wearable.Wearable
 import com.google.android.gms.wearable.WearableListenerService
 import java.util.Locale
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.TimeoutException
 
 internal fun validWatchTimestamp(timeMs: Long, nowMs: Long): Boolean =
     timeMs > 0 && timeMs - nowMs <= 10 * 60_000L
@@ -43,7 +42,7 @@ class WatchReceiver : WearableListenerService() {
     private fun takeLeftovers(store: BatteryStore) {
         val all = Uri.Builder().scheme("wear").authority("*").path(SAMPLES).build()
         val query = Wearable.getDataClient(this).getDataItems(all, DataClient.FILTER_PREFIX)
-        val items = try { Tasks.await(query, 10, TimeUnit.SECONDS) } catch (error: TimeoutException) {
+        val items = try { Tasks.await(query, 10, TimeUnit.SECONDS) } catch (error: Exception) {
             query.addOnSuccessListener { it.release() } // an answer that comes too late still holds memory
             throw error
         }

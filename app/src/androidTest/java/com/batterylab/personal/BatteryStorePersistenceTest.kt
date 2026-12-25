@@ -327,6 +327,17 @@ class BatteryStorePersistenceTest {
         assertEquals(marked, backup())
     }
 
+    /** Home used to take the newest 40 tests of every device, then keep the Ring's. */
+    @Test fun manyNewerPhoneTestsDoNotHideOlderRingTests() {
+        fun add(device: String, startMs: Long) = store.writableDatabase.execSQL(
+            "INSERT INTO experiments(device,mode,start_ms,start_pct,end_ms,end_pct) VALUES(?,'baseline',?,50,?,40)",
+            arrayOf<Any>(device, startMs, startMs + 10))
+        repeat(3) { add("ring:sample", 1_000L + it * 100) }
+        repeat(45) { add("phone", 10_000L + it * 100) }
+        assertEquals(listOf(1_200L, 1_100L, 1_000L), store.experimentsOn("ring:sample").map { it.startMs })
+        assertEquals(45, store.experimentsOn("phone").size)
+    }
+
     @Test fun restoringTheSameMarksDoesNotHideNewRowsWithTheSameKey() {
         seed()
         val original = store.activeExperiment()!!

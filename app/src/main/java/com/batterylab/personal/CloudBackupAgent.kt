@@ -57,7 +57,15 @@ class CloudBackupAgent : BackupAgent() {
         } finally {
             staged.delete()
         }
+        // Android drops a backup over its limit (25 MB) without telling anyone; the Home card says so.
+        noteSize(this, target.length(), data.quota)
         super.onFullBackup(data)
+    }
+
+    /** Android calls this instead of saving when the backup is over its limit. */
+    override fun onQuotaExceeded(backupDataBytes: Long, quotaBytes: Long) {
+        super.onQuotaExceeded(backupDataBytes, quotaBytes)
+        noteSize(this, backupDataBytes, quotaBytes)
     }
 
     override fun onRestoreFinished() {
@@ -76,6 +84,23 @@ class CloudBackupAgent : BackupAgent() {
         private const val PENDING = "import.pending"
         private const val HELD = "restore.held"
         private const val MAX_TRIES = 3
+
+        private const val FULL = "cloud_backup_full"
+
+        internal fun overQuota(bytes: Long, quota: Long) = quota > 0 && bytes > quota
+
+        /** What Home should say about Android's own backup, or null when it is fine. */
+        fun problem(context: Context): String? = cloudProblemText(File(dir(context), HELD).exists(), isFull(context))
+
+        private fun isFull(context: Context) = PollScheduler.prefs(context).getBoolean(FULL, false)
+
+        private fun noteSize(context: Context, bytes: Long, quota: Long) = bestEffort {
+            val full = overQuota(bytes, quota)
+            if (full == isFull(context)) return@bestEffort
+            PollScheduler.prefs(context).edit().putBoolean(FULL, full).commit()
+            BatteryStore.get(context).logProbe("backup", if (full) "Android's cloud backup is over its limit and stopped"
+                else "Android's cloud backup fits its limit again")
+        }
 
         private fun lineCount(gz: File) = BackupStreams.readGzip(gz.inputStream()) { it.lineSequence().count() }
 

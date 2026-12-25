@@ -182,7 +182,7 @@ class MainActivity : StyledActivity() {
         val life: List<HomeHistory.Life>, val event: String?, val active: Experiment?,
         val results: List<ExperimentResult>, val interval: Int, val ringEnabled: Boolean,
         val widgetConnected: Boolean,
-        val backupOn: Boolean, val singleFile: Boolean, val lastBackupMs: Long?, val backupFailCount: Int,
+        val backupOn: Boolean, val singleFile: Boolean, val lastBackupMs: Long?, val backupFailCount: Int, val cloudProblem: String?,
         val androidEstimate: AndroidEstimate?, val widget: WidgetSnapshot?, val phone: Reading?,
         val slotLabels: Map<WidgetSlot, String?>
     )
@@ -240,13 +240,13 @@ class MainActivity : StyledActivity() {
         val series = histories.map { (readings, _) -> readings.dropWhile { it.timeMs < now - 48 * 3_600_000L } }
         val units = HonestyAuditor.currentUnitsPerMa(histories.first().first.dropWhile { it.timeMs < now - 7 * 86_400_000L }, gaps)
         val life = histories.map { it.second }
-        val runs = if (includeLab) store.experiments(40).filter { it.device == ringId } else emptyList()
+        val runs = if (includeLab) store.experimentsOn(ringId) else emptyList()
         val results = HomeHistory.experiments(runs, now, store::between)
         return Loaded(devices, ringAddress, boards, series, units, life,
             if (includeLab) store.lastProbeEvent(ringId) else null, if (includeLab) store.activeExperiment() else null,
             results, interval, PollScheduler.ringEnabled(app), SamsungWidgetSource.widgetId(app) != null,
             DriveBackup.isOn(app), DriveBackup.treeUri(app) == null && DriveBackup.uri(app) != null, DriveBackup.lastBackupMs(app),
-            DriveBackup.failCount(app),
+            DriveBackup.failCount(app), CloudBackupAgent.problem(app),
             if (boards[0].fresh) AndroidEstimates.read(app) else null, widget,
             if (includeLab && widget != null && widget.slots.isNotEmpty()) PhoneBattery.read(app, "app") else null,
             widget?.slots?.associateWith { SamsungWidgetSource.labelFor(app, it.fingerprint) } ?: emptyMap())
@@ -349,7 +349,7 @@ class MainActivity : StyledActivity() {
         val backupOn = l.backupOn
         val singleFile = l.singleFile
         val backup = backupCardText(backupOn, l.backupFailCount, l.lastBackupMs?.let { BatteryStore.format(it) },
-            singleFile, l.lastBackupMs, System.currentTimeMillis())
+            singleFile, l.lastBackupMs, System.currentTimeMillis(), l.cloudProblem)
         fun pickFolder() = launchSafely(FILE_PICKER_UNAVAILABLE) {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_BACKUP)
         }
@@ -470,6 +470,7 @@ class MainActivity : StyledActivity() {
                 addView(label("${modeName(e.mode)} · ${BatteryStore.format(e.startMs)} · " +
                     "$percentages ${experimentStatusText(r)}", 13f, quiet))
             }
+            olderNote(results.size, 8, "tests", "The comparison below counts them all.")?.let { addView(label(it, 12f, quiet)) }
             for ((armA, armB) in listOf("baseline" to "monitoring", "ring_alone" to "ring_with_watch")) {
                 val c = ExperimentStats.compare(results, armA, armB)
                 val diff = c.difference ?: continue

@@ -4,12 +4,14 @@ import android.app.job.JobInfo
 import android.app.job.JobParameters
 import android.app.job.JobScheduler
 import android.app.job.JobService
+import android.app.usage.UsageStatsManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
 import android.os.Build
+import android.os.SystemClock
 import com.google.android.gms.tasks.Task
 import com.google.android.gms.wearable.PutDataMapRequest
 import com.google.android.gms.wearable.Wearable
@@ -109,9 +111,33 @@ object WatchReporter {
             dataMap.putInt("percent", percent)
             dataMap.putBoolean("charging", charging)
             dataMap.putString("model", Build.MODEL)
+            // How the app has run since its last sample, so the phone can note why it was quiet.
+            for (key in RUN_COUNTS) dataMap.putInt(key, prefs(context).getInt(key, 0))
+            dataMap.putInt("bucket", standbyBucket(context))
+            dataMap.putLong("up_ms", SystemClock.elapsedRealtime())
         }.asPutDataRequest().apply { if (urgent) setUrgent() }
-        finishWhenDone(Wearable.getDataClient(context).putDataItem(request), context.mainExecutor, ::finish)
+        finishWhenDone(Wearable.getDataClient(context).putDataItem(request), context.mainExecutor) { outcome ->
+            if (outcome == SendOutcome.SENT)
+                prefs(context).edit().apply { RUN_COUNTS.forEach { putInt(it, 0) } }.apply()
+            finish(outcome)
+        }
     }
+
+    internal const val RUNS = "runs"
+    internal const val RUNS_FAILED = "failed"
+    internal const val RUNS_STOPPED = "stopped"
+    internal val RUN_COUNTS = listOf(RUNS, RUNS_FAILED, RUNS_STOPPED)
+
+    internal fun prefs(context: Context) = context.getSharedPreferences("watch_job", Context.MODE_PRIVATE)
+
+    /** Adds one to a count that goes out with the next sample. Main thread only, like every job callback here. */
+    internal fun count(context: Context, key: String) =
+        prefs(context).let { it.edit().putInt(key, it.getInt(key, 0) + 1).apply() }
+
+    /** How freely Wear OS lets this app run (10 = most, 45 = least), or -1 when it won't say. */
+    private fun standbyBucket(context: Context): Int = try {
+        (context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager).appStandbyBucket
+    } catch (_: Exception) { -1 }
 
     /** Reports the send's outcome once. */
     internal fun finishWhenDone(task: Task<*>, executor: Executor, finish: (SendOutcome) -> Unit) {
@@ -141,10 +167,12 @@ class WatchBatteryJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         val gate = JobFinishGate()
         jobs.put(params.jobId, gate)?.stop()
+        WatchReporter.count(this, WatchReporter.RUNS)
         WatchReporter.send(this) { outcome ->
+            if (outcome != SendOutcome.SENT) WatchReporter.count(this, WatchReporter.RUNS_FAILED)
             try {
                 gate.finish {
-                    val prefs = getSharedPreferences(RETRY_PREFS, MODE_PRIVATE)
+                    val prefs = WatchReporter.prefs(this)
                     val soFar = prefs.getInt(RETRIES, 0)
                     val retry = WatchReporter.retryAgain(outcome, soFar)
                     prefs.edit().putInt(RETRIES, WatchReporter.retriesAfter(retry, soFar)).apply()
@@ -159,13 +187,13 @@ class WatchBatteryJob : JobService() {
     /** A stopped send is not retried: its item may still be written, and a retry would add a second sample. */
     override fun onStopJob(params: JobParameters): Boolean {
         jobs.remove(params.jobId)?.stop()
+        WatchReporter.count(this, WatchReporter.RUNS_STOPPED)
         // Not retried, so the regular schedule resumes and the next failure starts a fresh count.
-        getSharedPreferences(RETRY_PREFS, MODE_PRIVATE).edit().putInt(RETRIES, 0).apply()
+        WatchReporter.prefs(this).edit().putInt(RETRIES, 0).apply()
         return false
     }
 
     private companion object {
-        const val RETRY_PREFS = "watch_job"
         const val RETRIES = "retries_in_a_row"
     }
 }

@@ -153,7 +153,7 @@ class StatsActivity : StyledActivity() {
                 } },
                 SectionResult.capture { store.since(SamsungWidgetSource.PHONE_WIDGET_DEVICE, 0L) },
                 SectionResult.capture { if (watchId == SamsungWidgetSource.WATCH_DEVICE) store.companionWatchReadings(0L) else emptyList() },
-                SectionResult.capture { store.forecasts() }, SectionResult.capture { store.journal(40) },
+                SectionResult.capture { store.forecasts() }, SectionResult.capture { store.journal(Int.MAX_VALUE) },
                 SectionResult.capture { store.probeEvents(Overhead.DEVICE, now - 86_400_000L) },
                 SectionResult.capture { store.capabilities() }, SectionResult.capture { UsageSource.hiddenCount(this) },
                 key.rate, key.rateIsSet, { UsageSource.label(this, it) })
@@ -496,7 +496,7 @@ class StatsActivity : StyledActivity() {
                 }
             }
             if (notes.isNotEmpty()) {
-                addView(label("Recent gaps", 13f, ink).apply {
+                addView(label(if (notes.size > 5) "Recent gaps (latest 5)" else "Recent gaps", 13f, ink).apply {
                     setTypeface(typeface, Typeface.BOLD)
                     setPadding(0, dp(8), 0, dp(4))
                 })
@@ -628,8 +628,9 @@ class StatsActivity : StyledActivity() {
                     if (it < 0.1) "barely any drain this week" else "this week · about ${fmt(100 / it)} h asleep from full", "\uD83C\uDF19") },
             ))
             val top = d.apps.take(8)
+            val topTitle = if (d.apps.size > top.size) "Top ${top.size} of ${d.apps.size} apps" else "Top apps"
             val most = (top.firstOrNull()?.percent ?: 0.0).takeIf { it > 0 } ?: 1.0
-            if (top.isNotEmpty()) addView(label("Top apps", 12.5f, Palette.body).apply { setPadding(0, dp(14), 0, 0) })
+            if (top.isNotEmpty()) addView(label(topTitle, 12.5f, Palette.body).apply { setPadding(0, dp(14), 0, 0) })
             top.forEach { a -> addView(appRow(prep.labels[a.app] ?: a.app, a.percent / most,
                 "${f1(a.percent / d.totalDrop * 100)}%", listOfNotNull("${f1(a.foregroundHours)} h",
                     a.mahUsed?.let { "${fmt(it)} mAh" }, a.activeWatts?.let { String.format(Locale.US, "%.1f W", it) },
@@ -683,12 +684,13 @@ class StatsActivity : StyledActivity() {
             auditRow("E · Cycle counter", listOf(
                 "Android reports ${a.reportedCycleDelta?.toString() ?: "unknown"} new cycles",
                 "Charge counter says ${na(a.coulombThroughputCycles, "", 2)}; measured percent steps say ${na(a.pctPointThroughputCycles, "", 2)}"))
-            auditRow("F · Samsung widget vs. direct readings", listOf(
+            auditRow("F · Samsung widget vs. direct readings", listOfNotNull(
                 "Phone: ${a.phoneWidgetPairs} pairs, off by ${na(a.phoneWidgetMeanAbsErrorPp, " pts")} on average" +
                     (a.phoneWidgetMeanErrorPp?.let { " (bias ${f1(it)})" } ?: "") +
                     (a.phoneWidgetMaxAbsErrorPp?.let { ", worst $it" } ?: "") +
                     (a.phoneWidgetLagMinutesP50?.let { ", lags ${fmt(it)} min" } ?: ""),
                 "Watch: ${a.watchWidgetVsCompanionPairs} pairs, off by ${na(a.watchWidgetMeanAbsErrorPp, " pts")}",
+                prep.watchApp?.let { watchAppText(it) },
                 "Ring: ${a.ringWidgetVsBlePairs} pairs, off by ${na(a.ringWidgetMeanAbsErrorPp, " pts")}"))
             evidence("Phone readings from Android's BatteryManager (percent, charge counter, voltage, current), " +
                     "the Samsung battery widget, the watch companion app and the Ring's own Bluetooth reports.",
@@ -822,7 +824,7 @@ class StatsActivity : StyledActivity() {
                 Triple("${f1(worst.rate)}%/h", "worst idle stretch", "${shortWhen(worst.startMs, now)}, ${f1(worst.hours)} h"),
             ))
             if (rep.unusual.isNotEmpty()) {
-                addView(label("Unusual", 12.5f, Palette.body).apply { setPadding(0, dp(12), 0, 0) })
+                addView(label(latestTitle("Unusual", rep.unusual.size, 5), 12.5f, Palette.body).apply { setPadding(0, dp(12), 0, 0) })
                 rep.unusual.takeLast(5).forEach { s ->
                     val why = listOfNotNull(
                         s.cellularShare?.takeIf { it >= 0.5 }?.let { "mostly on cellular" },
@@ -942,6 +944,8 @@ class StatsActivity : StyledActivity() {
                 })
                 verdict?.let { addView(label(it, 11.5f, Palette.body)) }
             }
+            olderNote(prep.total, entries.size, "entries", "They are kept and in every backup.")?.let {
+                addView(label(it, 11.5f, Palette.quiet).apply { setPadding(0, dp(10), 0, 0) }) }
             addView(makeButton("Add a change or note") { askJournal() },
                 LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(12) })
             evidence("Entries saved on this phone: detected OS and app updates, and the ones you add.",
@@ -955,7 +959,10 @@ class StatsActivity : StyledActivity() {
         android.app.AlertDialog.Builder(this).setTitle("What changed?")
             .setItems(journalCategories.map { it.second }.toTypedArray()) { _, which ->
                 val (category, name) = journalCategories[which]
-                val input = android.widget.EditText(this).apply { setText(name); setSelection(name.length) }
+                val input = android.widget.EditText(this).apply {
+                    filters = arrayOf(android.text.InputFilter.LengthFilter(BatteryStore.JOURNAL_TITLE_MAX))
+                    setText(name); setSelection(name.length)
+                }
                 val dialog = android.app.AlertDialog.Builder(this).setTitle("Describe it").setView(input)
                     .setPositiveButton("Save", null).setNegativeButton("Cancel", null).show()
                 dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {

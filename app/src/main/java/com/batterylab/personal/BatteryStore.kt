@@ -538,6 +538,10 @@ class BatteryStore private constructor(context: Context) :
     fun experiments(limit: Int = 100, where: String? = null): List<Experiment> =
         queryExperiments(limit, if (where == null) "abandoned_ms IS NULL" else "($where) AND abandoned_ms IS NULL")
 
+    /** Every test on [device], newest first. No limit: one taken before the device filter would drop old tests. */
+    fun experimentsOn(device: String): List<Experiment> =
+        queryExperiments(Int.MAX_VALUE, "device=? AND abandoned_ms IS NULL", arrayOf(device))
+
     // Backups and restore deduplication also need the rows hidden from normal reads.
     private fun queryExperiments(limit: Int, where: String?, args: Array<String>? = null): List<Experiment> {
         val result = mutableListOf<Experiment>()
@@ -598,7 +602,7 @@ class BatteryStore private constructor(context: Context) :
                    windowStartMs: Long? = null, detailsJson: String? = null) {
         writableDatabase.insertOrThrow("context_journal", null, ContentValues().apply {
             put("time_ms", timeMs); windowStartMs?.let { put("window_start_ms", it) }
-            put("device", device); put("category", category); put("title", title.take(200))
+            put("device", device); put("category", category); put("title", title.take(JOURNAL_TITLE_MAX))
             detailsJson?.let { put("details_json", it.take(2000)) }
         })
     }
@@ -1022,6 +1026,8 @@ class BatteryStore private constructor(context: Context) :
         /** baseline/monitoring: Ring Bluetooth polling off vs on. ring_alone/ring_with_watch: Samsung's synergy claim. */
         val EXPERIMENT_MODES = listOf("baseline", "monitoring", "ring_alone", "ring_with_watch")
         private const val PROBE_KEEP = 3000L
+        /** The journal box stops typing here, so a typed note is cut later. */
+        const val JOURNAL_TITLE_MAX = 200
         private val CSV_HEAD = listOf("kind", "device", "mode_or_source", "timestamp_utc", "percentage", "charging",
             "temp_c", "voltage_mv", "remaining_uah", "end_timestamp_utc", "end_percentage", "drop_pp_per_hour")
         /** Audit columns added in schema v3, in export order. */

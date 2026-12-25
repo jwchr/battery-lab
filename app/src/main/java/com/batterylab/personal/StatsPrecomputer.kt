@@ -47,7 +47,8 @@ internal object StatsPrecomputer {
     }
     data class Drain(val recent: List<Reading>, val d: DrainBreakdown, val labels: Map<String, String>,
                      val candidates: List<String>, val hidden: Int?)
-    data class Audit(val report: HonestyAudit, val phoneCount: Int, val widgetCount: Int)
+    data class Audit(val report: HonestyAudit, val phoneCount: Int, val widgetCount: Int,
+                     internal val watchApp: WatchAppSamples? = null)
     data class ChargeBand(val name: String, val count: Int, val medians: Map<Pair<Int, Int>, Double>)
     data class Charging(val count: Int, val bands: List<ChargeBand>, val longest: Double, val topUp: Double?)
     data class ChargeTiming(val times: List<DeviceChargeTimes?>, val count: Int)
@@ -59,7 +60,7 @@ internal object StatsPrecomputer {
     data class Forecasts(val cards: List<Triple<String, String, List<HorizonStats>>>, val count: Int,
                          val pending: Int, val scored: Int, val model: String)
     data class JournalRow(val entry: JournalEntry, val measured: Boolean, val impact: UpdateImpact?)
-    data class Journal(val rows: List<JournalRow>, val settleHours: Int)
+    data class Journal(val rows: List<JournalRow>, val settleHours: Int, val total: Int = rows.size)
     data class RollingRow(val label: String, val hours: Double, val count: Int, val daysSoFar: Double?)
     data class Heat(val matrix: List<List<Double>>, val total: Double, val most: Double,
                     val chargeBands: List<String>, val tempBands: List<String>)
@@ -137,7 +138,8 @@ internal object StatsPrecomputer {
         val audit = SectionResult.capture {
             val widget = raw.phoneWidget.get()
             val watch = (data[1] + raw.watchCompanion.get()).sortedBy { it.timeMs }
-            Audit(HonestyAuditor.audit(phone, widget, watch, data[2], health.get().headlineMah, gaps), phone.size, widget.size)
+            Audit(HonestyAuditor.audit(phone, widget, watch, data[2], health.get().headlineMah, gaps), phone.size, widget.size,
+                WatchAppSamples.of(watch, now))
         }
         val chargeTimes = SectionResult.capture {
             val times = chargeRuns.get().map { ChargeTimes.analyzeRuns(it) }
@@ -185,7 +187,7 @@ internal object StatsPrecomputer {
             Journal(raw.journal.get().take(12).map { e ->
                 val measured = UpdateImpactAnalysis.measures(e)
                 JournalRow(e, measured, if (e.category != "note" && measured) UpdateImpactAnalysis.assess(e, idle.get()) else null)
-            }, UpdateImpactAnalysis.SETTLE_HOURS)
+            }, UpdateImpactAnalysis.SETTLE_HOURS, raw.journal.get().size)
         }
         val heat = SectionResult.capture {
             val matrix = HeatExposure.matrix(phone, gaps).map { it.toList() }

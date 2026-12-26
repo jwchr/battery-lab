@@ -48,6 +48,15 @@ def is_video(item):
     return item.path.lower().endswith(VIDEOS)
 
 
+def missing(items):
+    """The files the Mac doesn't seem to have yet, by name and size only. The copy itself compares checksums."""
+    def there(item):
+        with contextlib.suppress(OSError):
+            return os.path.getsize(os.path.join(DEST, item.path)) == item.size
+        return False
+    return [item for item in items if not there(item)]
+
+
 def free():
     folder = DEST
     while not os.path.exists(folder):
@@ -107,6 +116,11 @@ def _place(serial, item, checksum, dest, work):
     folder, name = os.path.split(os.path.join(dest, item.path))
     if {"", ".", ".."} & set(item.path.split("/")) or os.path.commonpath([os.path.realpath(folder), dest]) != dest:
         raise OSError("outside the photo folder")
+    inside = folder
+    while inside != dest:
+        if os.path.exists(os.path.join(inside, ".git")):
+            raise Stop("A folder inside the photo folder is a git project, so the copy stopped.")
+        inside = os.path.dirname(inside)
     stem, end = os.path.splitext(name)
     names = (os.path.join(folder, name if n == 1 else f"{stem} ({n}){end}") for n in itertools.count(1))
     wanted = (item.size, checksum)
@@ -122,8 +136,9 @@ def _place(serial, item, checksum, dest, work):
     with contextlib.suppress(FileNotFoundError):
         os.remove(temporary)
     with open(temporary, "xb") as f:
-        result = phone.shell(serial, "cat " + shlex.quote(f"{PHONE}/{item.path}"), timeout=300 + item.size // 1_000_000,
-                             output=f)
+        # One byte more than expected, so a file that grew is noticed without filling the Mac.
+        result = phone.shell(serial, f"head -c {item.size + 1} " + shlex.quote(f"{PHONE}/{item.path}"),
+                             timeout=300 + item.size // 1_000_000, output=f)
     if result.returncode != 0 or history.digest(temporary) != wanted:
         raise phone.PhoneError("The copy does not match the phone's file.")
     os.utime(temporary, (item.time, item.time))

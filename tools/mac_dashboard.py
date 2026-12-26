@@ -291,7 +291,7 @@ def photos_page():
             ("Videos on the phone", f"{len(videos):,}, {size(videos)}"),
             ("Room on the Mac", f"{max(space, 0) / 1e9:.1f} GB, with 10 GB kept free"),
             ("Folder", "Pictures, then Phone Photos")]
-    fits = sum(i.size for i in found) <= space
+    fits = sum(i.size for i in photos.missing(found)) <= space
     return (result + look.table("Phone and Mac", ["", ""], rows) + button("/toolkit/photos", "Copy photos")
             + (button("/toolkit/photos/videos", "Copy photos and videos") if videos and fits else "")
             + "<p class=quiet>Copies the camera and pictures folders. Files already on the Mac are skipped and never "

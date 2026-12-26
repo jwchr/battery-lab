@@ -25,9 +25,11 @@ for name in found.stdout.split(b"\\0")[:-1]:
     sys.stdout.buffer.write(b"%d %d.123456789 %s\\0" % (facts.st_size, facts.st_mtime, name))
 sys.exit(found.returncode)
 """
-CAT = """#!/bin/sh
+HEAD = """#!/bin/sh
+limit=$2
+shift 2
 if [ -e "$FAKE/on-cat" ]; then . "$FAKE/on-cat"; fi
-exec /bin/cat "$@"
+exec /usr/bin/head -c "$limit" "$@"
 """
 HASHES = re.compile(r'for f in (.*); do sha256sum < "\$f" \|\| echo none; done; echo end', re.S)
 
@@ -41,9 +43,9 @@ class PhotosTest(base.ToolkitTest):
                 (photos, "LIST", photos.LIST.replace(photos.PHONE, self.store)), (photos, "PHONE", self.store),
                 (photos, "DEST", self.dest), (photos, "KEEP_FREE", 0), (photos, "WAIT", 0.05), (photos, "current", None),
                 (history, "SUPPORT", os.path.join(self.folder, "support")),
-                (history, "TURN", self.phone.write("turn.sh", earlier.TURN))):
+                (history, "TURN", self.phone.write("turn.sh", earlier.TURN)), (history, "SHELL", "/bin/sh")):
             self.stack.enter_context(mock.patch.object(target, name, value))
-        for name, text in {"find": FIND, "cat": CAT, "sha256sum": earlier.SHA}.items():
+        for name, text in {"find": FIND, "head": HEAD, "sha256sum": earlier.SHA}.items():
             self.phone.write(f"bin/{name}", text, 0o755)
         # The names differ every time, so the commands are checked after each test instead of against a list.
         self.phone.write("adb", base.FAKE_ADB.replace('grep -qxF -- "$4" "$FAKE/allowed" || exit 9\n', ""), 0o755)
@@ -58,15 +60,15 @@ class PhotosTest(base.ToolkitTest):
         self.add("DCIM/Camera/clip.MP4", b"a video")
 
     def check_only_reads(self):
-        """Every command was the list, a checksum or a plain `cat` of one quoted file in the phone's storage."""
+        """Every command was the list, a checksum or the first bytes of one quoted file in the phone's storage."""
         for command in self.sent:
             if command in (phone.IDENTIFY, photos.LIST):
                 continue
             hashes = HASHES.fullmatch(command)
-            quoted = hashes[1] if hashes else command.removeprefix("cat ")
+            quoted = hashes[1] if hashes else re.sub(r"^head -c \d+ ", "", command)
             names = shlex.split(quoted)
             self.assertEqual(" ".join(map(shlex.quote, names)), quoted)
-            self.assertTrue(hashes or (command.startswith("cat ") and len(names) == 1), command)
+            self.assertTrue(hashes or (quoted != command and len(names) == 1), command)
             self.assertTrue(all(name.startswith(self.store + "/") for name in names), command)
 
     def add(self, name, content, when=1_600_000_000, root=None):
@@ -160,6 +162,20 @@ class Copying(PhotosTest):
         for name in ("DCIM/../../x.jpg", "/x.jpg", "DCIM//x.jpg", "DCIM/./x.jpg"):
             with self.subTest(name), self.assertRaises(OSError):
                 photos._place("phone:1", photos.Item(name, 5, 0), "0" * 64, self.dest, work)
+
+    def test_a_git_project_inside_the_photo_folder_gets_no_photos(self):
+        self.add("DCIM/.git/config", b"", root=self.dest)
+        copied, *_, message = self.copy()
+        self.assertEqual((0, "A folder inside the photo folder is a git project, so the copy stopped."), (copied, message))
+        self.assertEqual({"DCIM/.git/config": b""}, self.files())
+
+    def test_a_file_that_grew_is_cut_off_at_the_size_that_was_planned(self):
+        self.add("DCIM/Camera/one.jpg", b"x" * 5000)
+        work = os.path.join(self.dest, "work")
+        os.makedirs(work)
+        with self.assertRaisesRegex(phone.PhoneError, "does not match"):
+            photos._place("phone:1", photos.Item("DCIM/Camera/one.jpg", 100, 0), "0" * 64, self.dest, work)
+        self.assertEqual(101, os.path.getsize(os.path.join(work, "copy")))
 
     def test_a_changed_or_cut_off_copy_is_not_kept(self):
         for script in ('/usr/bin/head -c 3 "$1"; exit 0\n', "/bin/cat \"$1\" | tr f F; exit 0\n", '/bin/cat "$1"; exit 1\n'):
@@ -300,6 +316,14 @@ class PhotoPage(PhotosTest, base.Page):
         self.press("Copy photos and videos")
         self.finish()
         self.assertIn("Copied and checked 1 new file. 3 files were already on the Mac.", self.get("/toolkit/photos")[1])
+
+    def test_videos_are_offered_when_only_the_missing_files_fit(self):
+        self.press("Copy photos")
+        self.finish()
+        self.add("DCIM/Camera/clip.MP4", b"half", root=self.dest)  # Another file with the video's name.
+        for room, offered in ((len(b"a video"), True), (len(b"a video") - 1, False)):
+            with self.subTest(room), mock.patch.object(photos, "free", return_value=room):
+                self.assertEqual(offered, "Copy photos and videos" in self.get("/toolkit/photos")[1])
 
     def test_progress_a_second_start_and_stop(self):
         wait = os.path.join(self.folder, "wait")

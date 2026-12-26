@@ -60,7 +60,8 @@ helper app, `pm grant`, revoking permissions, `batterystats --reset` (it erases 
    the battery drain it measures. The one timed job is tool 12.
 6. Every command has a time limit. A failure is shown as a failure, never as "none found".
 7. The tool never stops or restarts an adb server that is already running. It uses the SDK's adb
-   (the one in `docs/MAC.md`) and one named server port, both set in one place. An adb of another
+   (the one in `docs/MAC.md`) and one server port on this Mac (5037, or the one
+   `ADB_SERVER_SOCKET` names), both set in one place. An adb of another
    version would replace the running server, so the server's version is read over its port first and
    a different one stops the tool. The timed job also stops when no server is listening, so it never
    starts one by accident.
@@ -146,8 +147,8 @@ helper app, `pm grant`, revoking permissions, `batterystats --reset` (it erases 
   good it stops before touching adb, so the phone is not woken again. It reads only. It takes the
   phone turn with the Mac chats' existing `phone-turn.sh` (outside this repo, also taken for
   installs) and gives it back; if another chat has the turn, it waits for the next hour.
-- Each backup follows the checks already in `docs/MAC.md`: copy `battery_lab.db`, `-wal` and `-shm`
-  into a new folder with a temporary name; hash the first two on the phone before and after, and
+- Each backup follows the checks already in `docs/MAC.md`: copy `battery_lab.db` and `-wal` (not
+  `-shm`, which SQLite rebuilds) into a new folder with a temporary name; hash both on the phone before and after, and
   retry later if they changed. **The Mac copies must have the same size and SHA-256 as the phone's.**
   This matters because SQLite skips a cut-off end of a `-wal` file and still says ok. Any failed adb
   command stops the backup, and a `-wal` that isn't there is told apart from one that couldn't be

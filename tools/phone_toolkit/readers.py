@@ -34,10 +34,11 @@ def main_user(uid):
 def packages(text):
     """{package: uid} from `pm list packages -U`."""
     found = {}
-    for line in text.splitlines():
-        match = re.fullmatch(r"package:([A-Za-z0-9_.]+) uid:(\d+)(?:,\d+)*", line.strip())
-        if match:
-            found[match[1]] = int(match[2])
+    for line in filter(None, map(str.strip, text.splitlines())):
+        match = re.fullmatch(r"package:([A-Za-z0-9_.]+) uid:(\d+)(?:,\d+)*", line)
+        if not match:
+            raise Unreadable("package list")
+        found[match[1]] = int(match[2])
     if not found:
         raise Unreadable("package list")
     return found
@@ -166,6 +167,7 @@ def heat(text):
     _, found, now = text.partition("Current temperatures from HAL:")
     if not status or not found:
         raise Unreadable("heat")
+    now = re.split(r"\n(?=\S)", now, maxsplit=1)[0]  # Up to the next heading, which may list limits, not readings.
     parts = {}
     for value, kind in re.findall(r"^\s+Temperature\{mValue=(-?[\d.]+), mType=(\d+),", now, re.M):
         # Exactly 0.0 is a sensor this phone doesn't fill in, not a frozen part.

@@ -6,6 +6,7 @@ import http.client
 import os
 import re
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -42,6 +43,14 @@ DUMPS = {
     UID u0a202: 2.0e-03 bg: 2.0e-03
     UID u0ai7: 1.5
     UID u0a900: 0.5
+""",
+    "dumpsys batterystats --charged": """Statistics since last charge:
+  Time on battery: 9h 0m 0s 0ms (90.0%) realtime
+  Screen off discharge: 10 mAh
+  Estimated power use (mAh):
+    UID u150a201: 55.5
+  u150a201:
+    Wake lock com.example.secret realtime
 """,
     "dumpsys batterystats -c --charged": """9,0,i,vers,36,1,x,y
 9,h,0,+r,wr=1
@@ -86,6 +95,8 @@ Current temperatures from HAL:
 	Temperature{mValue=40.0, mType=0, mName=AP, mStatus=0}
 	Temperature{mValue=0.0, mType=4, mName=USB, mStatus=0}
 Current cooling devices from HAL:
+Temperature limits:
+	Temperature{mValue=85.0, mType=0, mName=AP, mStatus=0}
 """,
     "cmd package query-receivers --user 0 --brief -a android.intent.action.BOOT_COMPLETED": """3 receivers found:
   priority=0 preferredOrder=0 match=0x108000
@@ -279,6 +290,26 @@ class Finding(ToolkitTest):
         with self.assertRaisesRegex(phone.PhoneError, "allow debugging"):
             phone.find()
 
+    def test_the_adb_server_named_in_the_setting_is_used(self):
+        for setting, port in {None: 5037, "": 5037, "tcp:127.0.0.1:5040": 5040, "tcp:localhost:5040": 5040,
+                              "tcp:5041": 5041, "tcp:192.0.2.7:5037": None, "tcp:127.0.0.1:0": None,
+                              "tcp:127.0.0.1:70000": None, "localfilesystem:/x": None}.items():
+            with self.subTest(setting):
+                self.assertEqual(port, phone._port(setting))
+        # Read when a program starts, and handed on to adb.
+        show = self.phone.write("show.sh", '#!/bin/sh\necho "$ADB_SERVER_SOCKET"\n', 0o755)
+        code = "from phone_toolkit import phone; print(phone.PORT, phone.shell('x', 'y').stdout.decode())"
+        said = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                              cwd=os.path.dirname(os.path.abspath(__file__)),
+                              env={**os.environ, "ADB": show, "ADB_SERVER_SOCKET": "tcp:localhost:5040"}).stdout
+        self.assertEqual("5040 tcp:127.0.0.1:5040", said.strip())
+
+    def test_a_setting_that_is_not_on_this_mac_stops_before_adb_runs(self):
+        self.phone.connect("phone:1")
+        with mock.patch.object(phone, "PORT", None), self.assertRaisesRegex(phone.PhoneError, "ADB_SERVER_SOCKET"):
+            phone.find()
+        self.assertEqual("", self.phone.log())
+
     def test_a_server_of_another_version_is_left_alone(self):
         self.phone.connect("phone:1")
         for reply in (b"OKAY00040028", b"FAIL0000", b""):
@@ -317,6 +348,7 @@ class Reading(ToolkitTest):
                 ("sleep", "dumpsys deviceidle", "deep-idle: -4h", "napping: -4h"),
                 ("startup", STARTS, "    com.example.system/.Boot", "    com.example.system component=.Boot"),
                 ("startup", STARTS, DUMPS[STARTS].partition("\n")[2], ""),
+                ("startup", "pm list packages --user 0 -3 -U", "uid:10202", "uid:10202 flags:0x1"),
                 ("privacy", "dumpsys appops --op CAMERA", "Uid u0a202", "Uid u0x202")):
             with self.subTest(broken), self.assertRaisesRegex(phone.PhoneError, "doesn't know"):
                 self.assertIn(line, DUMPS[command])
@@ -432,7 +464,7 @@ class Reading(ToolkitTest):
     @staticmethod
     def only_reads(command):
         """True for a whole command that is one known report, alone or through one awk filter that only prints."""
-        dump = (r"dumpsys (battery|batterystats --usage|batterystats -c --charged|alarm|deviceidle|thermalservice|"
+        dump = (r"dumpsys (battery|batterystats --usage|batterystats( -c)? --charged|alarm|deviceidle|thermalservice|"
                 r"appops --op [A-Z_]+)")
         plain = (r"pm list packages --user 0( -3)? -U|getprop [a-z_.]+|settings --user 0 get secure \w+|"
                  r"cmd package query-receivers --user 0 --brief -a [A-Za-z_.]+")
@@ -443,7 +475,8 @@ class Reading(ToolkitTest):
         for tool in look.TOOLS:
             look.run(tool, TODAY)
         sent = {line.split(" shell ", 1)[1] for line in self.phone.log().splitlines() if " shell " in line}
-        self.assertEqual({phone.IDENTIFY, *phone.READS.values()}, sent)
+        # "since_full" belongs to the Battery Lab page; its own test is in test_phone_history.py.
+        self.assertEqual({phone.IDENTIFY, *phone.READS.values()} - {phone.READS["since_full"]}, sent)
         for command in phone.READS.values():
             self.assertTrue(self.only_reads(command), command)
         for command in ("dumpsys battery; reboot", "dumpsys battery && reboot", "dumpsys battery reset",
@@ -507,10 +540,10 @@ class Page(ToolkitTest):
         self.port = self.web.server_address[1]
         self.stack.enter_context(mock.patch.object(mac_dashboard, "ALLOWED_HOSTS", {f"127.0.0.1:{self.port}"}))
 
-    def get(self, path, method="GET", **headers):
+    def get(self, path, method="GET", body=None, **headers):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
         self.addCleanup(connection.close)
-        connection.request(method, path, headers={k.replace("_", "-"): v for k, v in headers.items()})
+        connection.request(method, path, body, headers={k.replace("_", "-"): v for k, v in headers.items()})
         response = connection.getresponse()
         return response, response.read().decode()
 
@@ -521,8 +554,8 @@ class Page(ToolkitTest):
         self.assertIn("default-src 'none'", response.headers["Content-Security-Policy"])
         self.assertRegex(body, r"[0-9a-f]{8} · \d{6} \d{4}")
         self.assertEqual("", self.phone.log())
-        links = re.findall(r"href='(/toolkit/\w+)'", body)
-        self.assertEqual(len(look.TOOLS), len(links))
+        links = [f"/toolkit/{tool}" for tool in look.TOOLS]
+        self.assertEqual([*links, "/toolkit/history"], re.findall(r"href='(/toolkit/\w+)'", body))
         for link in links:
             response, body = self.get(link)
             self.assertEqual(200, response.status)
@@ -541,7 +574,7 @@ class Page(ToolkitTest):
         self.assertEqual(403, self.get("/toolkit/health", Sec_Fetch_Site="cross-site")[0].status)
         self.assertEqual(403, self.get("/toolkit/health", Host="evil.example")[0].status)
         self.assertEqual(404, self.get("/toolkit/nope")[0].status)
-        self.assertEqual(501, self.get("/toolkit/health", method="POST")[0].status)
+        self.assertEqual(403, self.get("/toolkit/health", method="POST")[0].status)
         self.assertEqual("", self.phone.log())
 
 

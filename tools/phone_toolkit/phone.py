@@ -12,7 +12,19 @@ import subprocess
 PKG = "com.batterylab.personal"
 SDK_ADB = "/opt/homebrew/share/android-commandlinetools/platform-tools/adb"
 ADB = os.environ.get("ADB") or (SDK_ADB if os.path.exists(SDK_ADB) else shutil.which("adb") or SDK_ADB)
-PORT = 5037  # The one adb server the toolkit uses.
+
+
+def _port(setting):
+    """The one adb server the toolkit uses: this Mac's, on adb's usual port or the one ADB_SERVER_SOCKET names.
+    None for a setting that isn't a port on this Mac."""
+    if not setting:
+        return 5037
+    named = re.fullmatch(r"tcp:(?:(?:127\.0\.0\.1|localhost):)?(\d{1,5})", setting)
+    return int(named.group(1)) if named and 0 < int(named.group(1)) < 65536 else None
+
+
+PORT = _port(os.environ.get("ADB_SERVER_SOCKET"))
+BAD_PORT = "ADB_SERVER_SOCKET must name a port on this Mac, like tcp:127.0.0.1:5040."
 
 PERMISSIONS = ("FINE_LOCATION", "COARSE_LOCATION", "RECORD_AUDIO", "CAMERA")
 
@@ -33,6 +45,10 @@ READS = {
     "drain": _filtered("dumpsys batterystats --usage",
                        r"""'/^    UID /{apps=1; if (""" + MAIN_USER + r""") print; next}"""
                        r""" /\(on battery/{detail=1} !apps && !detail{print}'"""),
+    "since_full": _filtered("dumpsys batterystats --charged",
+                            "'/^ *Time on battery/ || /^ *Total run time/ || /^ *Discharge/ || /^ *Screen off discharge/"
+                            " || /^ *Screen on discharge/ || /^ *Capacity:/ || /^ *Computed drain/"
+                            " || /^ *Start clock time/{print}'"),
     "counters": _filtered("dumpsys batterystats -c --charged",
                           """-F, '$4=="bt" || ($4=="awl" && $2<100000)'"""),
     "alarms": _filtered("dumpsys alarm",
@@ -63,9 +79,10 @@ class PhoneError(Exception):
     """A message that is safe to show on the page."""
 
 
-def _adb(*args, timeout=60):
+def _adb(*args, timeout=60, output=subprocess.PIPE):
     try:
-        return subprocess.run([ADB, *args], capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL,
+        return subprocess.run([ADB, *args], stdout=output, stderr=subprocess.PIPE, timeout=timeout,
+                              stdin=subprocess.DEVNULL,
                               env={**os.environ, "ADB_SERVER_SOCKET": f"tcp:127.0.0.1:{PORT}"})
     except FileNotFoundError:
         raise PhoneError("The adb program was not found on this Mac.") from None
@@ -73,12 +90,15 @@ def _adb(*args, timeout=60):
         raise PhoneError("The phone took too long to answer. Try again.") from None
 
 
-def _shell(serial, command, timeout=60):
-    return _adb("-s", serial, "shell", command, timeout=timeout)
+def shell(serial, command, timeout=60, output=subprocess.PIPE):
+    """Runs a command from the toolkit's own fixed text. `output` can be a file, for copying."""
+    return _adb("-s", serial, "shell", command, timeout=timeout, output=output)
 
 
 def server_version():
     """The running adb server's version, asked over its port so nothing gets started. None if none runs."""
+    if PORT is None:
+        raise PhoneError(BAD_PORT)
     try:
         with socket.create_connection(("127.0.0.1", PORT), timeout=5) as link, link.makefile("rb") as answer:
             link.sendall(b"000chost:version")
@@ -113,7 +133,7 @@ def find():
         if state != "device":
             continue
         # One line per value, so a missing one can't shift the others.
-        facts = _shell(serial, IDENTIFY, timeout=20).stdout.decode("utf-8", "replace").replace("\r\n", "\n")
+        facts = shell(serial, IDENTIFY, timeout=20).stdout.decode("utf-8", "replace").replace("\r\n", "\n")
         values = dict(line.split("=", 1) for line in facts.split("\n") if "=" in line)
         if (values.get("history") == "yes" and values.get("qemu") != "1"
                 and "watch" not in values.get("kind", "").split(",")):
@@ -130,7 +150,7 @@ def find():
 
 def read(serial, name):
     """Runs one read from READS and returns its text. A failed read raises; it never looks like 'nothing found'."""
-    result = _shell(serial, READS[name])
+    result = shell(serial, READS[name])
     text = result.stdout.decode("utf-8", "replace").replace("\r\n", "\n")
     # None of these reads is ever silent or prints to stderr when it works, not even one that finds nothing.
     if result.returncode != 0 or result.stderr.strip() or not text or re.search(

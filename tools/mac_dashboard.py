@@ -267,9 +267,9 @@ def photos_done(job):
     return " ".join(parts)
 
 
-def photos_page():
+def photos_page(copying):
     job, end = photos.current, "<a class=btn href='/toolkit'>All tools</a>"
-    if job and job.running:
+    if copying:
         done = job.copied + job.already + job.failed
         rows = [("Copied", f"{job.copied:,}"), ("Already on the Mac", f"{job.already:,}"),
                 ("Could not be copied", f"{job.failed:,}")]
@@ -351,12 +351,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.headers.get("Sec-Fetch-Site", "none") not in ("none", "same-origin"):
             self.send_error(403)
             return
+        # Asked once, so a page that says "Copying" always looks again by itself.
+        copying = bool(self.path == "/toolkit/photos" and photos.current and photos.current.running)
         if self.path == "/toolkit":
             content = toolkit_menu()
         elif self.path == "/toolkit/history":
             content = history_page()
         elif self.path == "/toolkit/photos":
-            content = photos_page()
+            content = photos_page(copying)
         elif title != "Battery Lab":
             content = toolkit_result(tool)
         else:
@@ -371,7 +373,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
         # Not "no-referrer": with that, browsers send "Origin: null" with a form, and do_POST needs the real one.
         self.send_header("Referrer-Policy", "same-origin")
-        if self.path == "/toolkit/photos" and photos.current and photos.current.running:
+        if copying:
             self.send_header("Refresh", "3")
         self.end_headers()
         self.wfile.write(body)

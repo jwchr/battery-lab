@@ -24,7 +24,7 @@ VIDEOS = tuple(".3g2 .3gp .avi .flv .insv .m2ts .m4v .mkv .mov .mp4 .mpeg .mpg .
 CLOUD = re.compile(r"(dropbox|onedrive|google drive|box|box sync|icloud)\b.*|.*\.photoslibrary", re.I)
 
 # Size, time and name of each file, closed off by a word that shows the list wasn't cut short.
-LIST = (f"cd {PHONE} && for d in DCIM Pictures; do if [ -e $d ]; then find $d"
+LIST = (f"cd {PHONE} || exit 1; for d in DCIM Pictures; do if [ -e $d ]; then find $d"
         r" \( -name '.trashed-*' -o -name '.pending-*' -o -name .thumbnails \) -prune"
         r" -o -type f -printf '%s %T@ %p\0' || exit 1; fi; done; printf 'end\0'")
 
@@ -176,13 +176,14 @@ class Job:
         """The phone, once no other chat is using it. A long copy gives it back between groups."""
         with contextlib.ExitStack() as held:
             while True:
+                if self.stopping.is_set():
+                    raise Stop("Stopped.")
                 try:
                     held.enter_context(history.turn())
                     break
                 except history.Later:
                     self.waiting = True
-                    if self.stopping.wait(WAIT):
-                        raise Stop("Stopped.") from None
+                    self.stopping.wait(WAIT)
             self.waiting = False
             yield
 

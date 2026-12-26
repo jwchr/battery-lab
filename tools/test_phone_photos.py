@@ -218,6 +218,24 @@ class Copying(PhotosTest):
                 self.assertEqual(0, copied)
                 self.assertIn(text, message)
 
+    def test_storage_that_cannot_be_opened_is_not_an_empty_phone(self):
+        os.rename(self.store, self.store + "-locked")
+        copied, *_, message = self.copy()
+        os.rename(self.store + "-locked", self.store)
+        self.assertEqual((0, "The phone could not list its photos, so nothing was copied."), (copied, message))
+
+    def test_stop_between_groups_leaves_the_phone_alone(self):
+        real, asked = photos._checksums, []
+
+        def checksums(serial, batch):
+            asked.append(len(batch))
+            return real(serial, batch)
+        with mock.patch.object(photos, "_batches", lambda items: [[item] for item in items]), \
+                mock.patch.object(photos, "_checksums", checksums), \
+                mock.patch.object(photos.Job, "_one", lambda job, *a: job.stopping.set()):
+            self.assertEqual("Stopped.", self.copy()[4])
+        self.assertEqual([1], asked)
+
     def test_low_space_stops_before_a_file(self):
         with mock.patch.object(photos, "KEEP_FREE", shutil.disk_usage(self.folder).free + 10 ** 12):
             self.assertEqual(0, self.copy()[0])
@@ -343,6 +361,27 @@ class PhotoPage(PhotosTest, base.Page):
         self.finish()
         self.assertEqual(1, len(self.files()))
         self.assertIn("Stopped. Copied and checked 1 new file.", self.get("/toolkit/photos")[1])
+
+    def test_a_copy_that_ends_while_the_page_is_made_still_refreshes(self):
+        dashboard, photos.current = sys.modules["mac_dashboard"], photos.Job(False)
+        real = dashboard.photos_page
+
+        def page(*args):
+            content = real(*args)
+            photos.current.running = False
+            return content
+        with mock.patch.object(dashboard, "photos_page", page):
+            response, text = self.get("/toolkit/photos")
+        self.assertIn("Getting the list", text)
+        self.assertEqual("3", response.headers["Refresh"])
+
+    def test_an_unexpected_error_shows_no_file_name(self):
+        with mock.patch.object(photos, "_prepare", side_effect=PermissionError(13, "Permission denied", "/x/one.jpg")):
+            self.press("Copy photos")
+            self.finish()
+        page = self.get("/toolkit/photos")[1]
+        self.assertIn("The copy stopped (PermissionError).", page)
+        self.assertNotIn("one.jpg", page)
 
     def test_a_lost_phone_is_told_and_no_name_is_shown(self):
         self.phone.write("devices", "")

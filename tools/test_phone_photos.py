@@ -109,6 +109,15 @@ class Copying(PhotosTest):
         self.assertEqual(self.PHOTOS, self.files())
         self.assertEqual(1_700_000_000, os.stat(os.path.join(self.dest, "DCIM/Camera/one.jpg")).st_mtime)
 
+    def test_photos_go_first_when_space_runs_out(self):
+        found = sorted(photos.listing(phone.find()), key=photos.is_video, reverse=True)
+        self.assertTrue(photos.is_video(found[0]))
+        room = mock.Mock(free=max(len(content) for content in self.PHOTOS.values()))
+        with (mock.patch.object(photos, "listing", return_value=found),
+              mock.patch.object(photos.shutil, "disk_usage", return_value=room)):
+            self.assertIn("low on space", self.copy(videos=True)[4])
+        self.assertEqual(self.PHOTOS, self.files())
+
     def test_a_second_run_adds_nothing(self):
         self.copy()
         self.assertEqual((0, 3, 0, 1, None), self.copy())
@@ -339,10 +348,6 @@ class PhotoPage(PhotosTest, base.Page):
         self.assertIn("Copy photos and videos", page)
         self.assertIsNone(response.headers["Refresh"])
         self.assertFalse(os.path.exists(self.dest))
-        with mock.patch.object(photos, "KEEP_FREE", 10 ** 18):
-            page = self.get("/toolkit/photos")[1]
-        self.assertNotIn("Copy photos and videos", page)
-        self.assertIn("Videos are left out", page)
 
     def test_a_press_copies_and_reports_what_was_left_out(self):
         self.press("Copy photos")
@@ -354,13 +359,9 @@ class PhotoPage(PhotosTest, base.Page):
         self.finish()
         self.assertIn("Copied and checked 1 new file. 3 files were already on the Mac.", self.get("/toolkit/photos")[1])
 
-    def test_videos_are_offered_when_only_the_missing_files_fit(self):
-        self.press("Copy photos")
-        self.finish()
-        self.add("DCIM/Camera/clip.MP4", b"half", root=self.dest)  # Another file with the video's name.
-        for room, offered in ((len(b"a video"), True), (len(b"a video") - 1, False)):
-            with self.subTest(room), mock.patch.object(photos, "free", return_value=room):
-                self.assertEqual(offered, "Copy photos and videos" in self.get("/toolkit/photos")[1])
+    def test_videos_are_offered_even_when_the_mac_is_nearly_full(self):
+        with mock.patch.object(photos, "free", return_value=0):  # Some may be on the Mac already; the copy checks each.
+            self.assertIn("Copy photos and videos", self.get("/toolkit/photos")[1])
 
     def test_progress_a_second_start_and_stop(self):
         wait = os.path.join(self.folder, "wait")

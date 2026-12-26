@@ -48,15 +48,6 @@ def is_video(item):
     return item.path.lower().endswith(VIDEOS)
 
 
-def missing(items):
-    """The files the Mac doesn't seem to have yet, by name and size only. The copy itself compares checksums."""
-    def there(item):
-        with contextlib.suppress(OSError):
-            return os.path.getsize(os.path.join(DEST, item.path)) == item.size
-        return False
-    return [item for item in items if not there(item)]
-
-
 def free():
     folder = DEST
     while not os.path.exists(folder):
@@ -193,6 +184,7 @@ class Job:
             serial = phone.find()
             everything = listing(serial)
         items = [item for item in everything if self.videos or not is_video(item)]
+        items.sort(key=is_video)  # Photos first, in case the Mac runs out of room.
         self.left_out = len(everything) - len(items)
         self.total, self.total_size = len(items), sum(item.size for item in items)
         dest, work = _prepare()

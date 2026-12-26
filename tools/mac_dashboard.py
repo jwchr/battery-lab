@@ -291,13 +291,11 @@ def photos_page(copying):
             ("Videos on the phone", f"{len(videos):,}, {size(videos)}"),
             ("Room on the Mac", f"{max(space, 0) / 1e9:.1f} GB, with 10 GB kept free"),
             ("Folder", "Pictures, then Phone Photos")]
-    fits = sum(i.size for i in photos.missing(found)) <= space
     return (result + look.table("Phone and Mac", ["", ""], rows) + button("/toolkit/photos", "Copy photos")
-            + (button("/toolkit/photos/videos", "Copy photos and videos") if videos and fits else "")
+            + (button("/toolkit/photos/videos", "Copy photos and videos") if videos else "")
             + "<p class=quiet>Copies the camera and pictures folders. Files already on the Mac are skipped and never "
-            "replaced. Nothing on the phone is changed or deleted."
-            + ("" if fits or not videos else " Videos are left out because they don't all fit on the Mac.")
-            + "</p></div>" + end)
+            "replaced. Nothing on the phone is changed or deleted. Photos go first, and the copy stops when only 10 GB "
+            "is left free on the Mac.</p></div>" + end)
 
 
 def photos_start(videos=False):

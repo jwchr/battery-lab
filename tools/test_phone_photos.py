@@ -15,6 +15,8 @@ import test_phone_history as earlier  # noqa: E402
 import test_phone_toolkit as base  # noqa: E402
 from phone_toolkit import history, phone, photos  # noqa: E402
 
+photos.DEST = "/nowhere/photos"  # Never the real one, even after a test.
+
 # The Mac's own find does the choosing; only the phone's way of printing is made up.
 FIND = f"""#!{sys.executable}
 import os, subprocess, sys

@@ -16,6 +16,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_phone_toolkit as base  # noqa: E402
 from phone_toolkit import history, phone  # noqa: E402
 
+history.ROOT = history.SUPPORT = history.TURN = "/nowhere/history"  # Never the real ones, even after a test.
+
 NOW = datetime.datetime(2026, 12, 20, 15, 4, 5)
 NAME = "phone-db-20261220-150405"
 

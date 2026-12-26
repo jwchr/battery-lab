@@ -16,6 +16,9 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from phone_toolkit import look, names, phone, readers  # noqa: E402
 
+# Never the real phone, even for work that outlives its test.
+phone.ADB = "/nowhere/adb"
+
 TODAY = datetime.date(2026, 12, 20)
 
 # What the made-up phone answers, by the program that would print it.

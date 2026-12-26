@@ -10,8 +10,8 @@ installed on the phone and the Battery Lab app does not change.
 | # | Tool | Reads or changes |
 |---|---|---|
 | 1 | Battery health and age | `dumpsys battery` (Samsung's health figure, first-use date) |
-| 2 | Drain by app since last charge | `dumpsys batterystats --checkin --charged` |
-| 3 | What keeps waking the phone | `dumpsys alarm`, wake-lock lines of the same batterystats read |
+| 2 | Drain by app since last charge | `dumpsys batterystats --usage` (Android's estimate per app), hours from `-c --charged` |
+| 3 | What keeps waking the phone | `dumpsys alarm`, wake-lock totals in `dumpsys batterystats -c --charged` |
 | 4 | Overnight sleep check | "Idling history" in `dumpsys deviceidle` |
 | 5 | Heat | `dumpsys thermalservice` |
 | 6 | Apps that start after a restart | `cmd package query-receivers` for `BOOT_COMPLETED` |
@@ -23,7 +23,8 @@ installed on the phone and the Battery Lab app does not change.
 | 12 | Battery Lab history backup | copy the database when the phone is home |
 
 Not included: disabling or removing apps, anything done to Samsung's apps, Shizuku or any other
-helper app, `pm grant`, revoking permissions, and `batterystats --reset` (it erases Android's data).
+helper app, `pm grant`, revoking permissions, `batterystats --reset` (it erases Android's data) and
+`batterystats --checkin` (it returns an older, finished record when one is waiting, then deletes it).
 
 ## Where it lives
 - One address for everything: `tools/mac_dashboard.py` gets a "Phone Toolkit" page next to the
@@ -41,7 +42,11 @@ helper app, `pm grant`, revoking permissions, and `batterystats --reset` (it era
 3. The phone is named with `-s` on every command. With no phone, or more than one, the tool stops
    and says so. An emulator or the Watch is never picked: the device must report the phone build
    that has Battery Lab with its battery history.
-4. Only the main user (`--user 0`). A Secure Folder or work profile is never read or shown.
+4. Only the main user. Commands that accept `--user 0` use it. `batterystats`, `alarm` and `appops`
+   have no user option, so a fixed filter runs on the phone itself, in the same command, and drops
+   every record whose uid belongs to another user (100000 and up, printed as `u150a12`) and every
+   line the tool doesn't need. Records of a Secure Folder or work profile never reach the Mac. Tried
+   on Jeff's phone on Dec 26, 2026: its own `awk` does this and a failed read still shows as failed.
 5. Reads happen when a page button is pressed. Nothing polls the phone, so the tool does not add to
    the battery drain it measures. The one timed job is tool 12.
 6. Every command has a time limit. A failure is shown as a failure, never as "none found".
@@ -54,8 +59,9 @@ helper app, `pm grant`, revoking permissions, and `batterystats --reset` (it era
 - Sleep check: the phone keeps only a limited history, so the page says which hours it covers and
   separates light sleep from deep sleep. Hours outside that are "not known", not "awake".
 - Privacy: shows whether an app may use location, microphone or camera and when Android last
-  recorded it. Uid-level and app-level settings can differ; the stricter reading rule Android uses
-  is applied, and an unknown mode is shown as unknown. "No record" does not mean "never used".
+  recorded it. Android has a setting for the uid and one for the package. Its own rule is applied:
+  the uid setting decides when it is not the default, otherwise the package setting does. An unknown
+  mode is shown as unknown. "No record" does not mean "never used".
 - Security: an app with accessibility or notification access is listed for him to recognize, not
   called bad.
 
@@ -66,7 +72,8 @@ helper app, `pm grant`, revoking permissions, and `batterystats --reset` (it era
   and the `Host` and `Origin` headers must be this server. A GET never changes anything.
 - Order: read the current value, write "about to change" with that value to the undo list on the
   Mac, change it, read it back, then record the result. If the undo list can't be written, nothing
-  is changed. If the read-back differs, the page says the change did not take.
+  is changed. If the read-back differs, the page lists each value as changed or not changed, and says
+  the change is partial if only some took. Undo then covers the values that did change.
 - Undo puts back the recorded value, including "was not set" (delete) and "default", not an assumed
   normal value. If the value has changed since, the page shows both and asks again.
 - Tool 9 offers only apps the phone lists as installed by the user (`pm list packages -3`). It

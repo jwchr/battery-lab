@@ -195,7 +195,7 @@ PRIVACY = [("Location", ("FINE_LOCATION", "COARSE_LOCATION")), ("Microphone", ("
 
 def privacy(read, today):
     everything, mine = readers.packages(read("all_apps")), readers.packages(read("user_apps"))
-    parts, always = [], []
+    parts, always, unclear = [], [], set()
     for title, operations in PRIVACY:
         found = {}
         for operation in operations:
@@ -206,15 +206,18 @@ def privacy(read, today):
                 for p, rule, used, background in own if rule == "allowed" or used]
         idle = [(named(names.app(p)), rule) for p, rule, used, _ in own if rule not in ("allowed", "no") and not used]
         always += [title] * sum(row[1] == "allowed" for row in rows)
+        unclear |= {p for p, rule, *_ in own if rule == "unknown"}
         system = sum(1 for p, (_, used, _) in found.items() if p not in mine and used)
         parts.append(table(f"{title}: apps you installed", ["App", "Allowed", "Last used", "Last used in background"], rows)
                      + (f"<details><summary>{count(len(idle), 'more app')} with no use on file</summary>"
                         + table(f"{title}: no use on file", ["App", "Allowed"], idle) + "</details>" if idle else "")
                      + note(f"{count(system, 'app')} that came with the phone also used it."))
     tally = collections.Counter(always)
-    says = ("No app you installed can use these at any time; each is limited to while you use the app." if not tally else
+    says = ("No app you installed is listed as able to use these at any time." if not tally else
             "Allowed at any time, even when you aren't using the app: "
             + ", ".join(f"{title.lower()} {count(n, 'app')}" for title, n in tally.items()) + ".")
+    if unclear:
+        says += f" Android gives no answer for {count(len(unclear), 'app')}, shown as unknown."
     return (summary(says) + "".join(parts)
             + note("\"No record\" means Android has no use on file; it keeps this only for a limited time. "
                    "To change a permission: phone Settings, Security and privacy, Permission manager."))

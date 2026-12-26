@@ -304,13 +304,16 @@ class Reading(ToolkitTest):
         self.assertShows("startup", "1 app you installed can start", "com.example.chat", "1 more app that came")
 
     def test_privacy(self):
-        page = self.assertShows("privacy", "limited to while you use the app",
+        page = self.assertShows("privacy", "No app you installed is listed as able to use these at any time.",
                                 "com.example.chat | while in use | Dec 19, 9:05 PM | Mar 1, 2025, 12:07 AM")
         self.assertNotIn("com.example.game", page)
 
     def test_an_app_android_gives_no_setting_for_is_unknown_not_allowed(self):
         self.phone.answer("dumpsys appops --op CAMERA", app_ops("CAMERA").split("  Uid u0a202:")[0])
-        self.assertShows("privacy", "1 more app with no use on file", "com.example.game | unknown")
+        self.assertShows("privacy", "1 more app with no use on file", "com.example.game | unknown",
+                         "Android gives no answer for 1 app, shown as unknown.")
+        self.phone.answer("dumpsys appops --op CAMERA", app_ops("CAMERA"))
+        self.assertNotIn("gives no answer", self.show("privacy"))
 
     def test_approximate_location_alone_still_counts_as_location(self):
         self.phone.answer("dumpsys appops --op FINE_LOCATION", app_ops("FINE_LOCATION", chat="ignore"))

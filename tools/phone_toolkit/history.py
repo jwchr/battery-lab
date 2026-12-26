@@ -215,10 +215,7 @@ def daily(now=None):
     """The timed job: at most one good backup a day, and no contact with the phone once it is there."""
     now = now or datetime.datetime.now()
     last = latest()
-    if last and last[1].date() == now.date():
-        return ALREADY
-    if os.path.isdir(ROOT) and any(name.startswith(f"phone-db-{now:%Y%m%d}-") and name.endswith(CHECK)
-                                   for name in os.listdir(ROOT)):
+    if now.date() in {when.date() for when in to_check() + ([last[1]] if last else [])}:
         return ALREADY
     folder, _, good = backup(now)
     return "backed up" if good else "backed up, but it holds fewer readings than the last one: check it"

@@ -249,6 +249,10 @@ class Job(HistoryTest):
         self.assertEqual("", self.phone.log())
         self.assertEqual("backed up", history.daily(NOW + datetime.timedelta(days=1)))
 
+    def test_a_folder_that_only_looks_like_a_backup_does_not_stop_the_day(self):
+        os.makedirs(os.path.join(self.root, "phone-db-20261220-notes-check-me"))
+        self.assertEqual("backed up", history.daily(NOW))
+
     def test_no_adb_server_means_it_waits_and_starts_none(self):
         with mock.patch.object(phone, "server_version", return_value=None):
             self.assertNothingKept(history.Later, "isn't running")

@@ -234,6 +234,7 @@ def last_log():
 def log(text, now=None):
     """Times and results only."""
     os.makedirs(SUPPORT, mode=0o700, exist_ok=True)
+    os.chmod(SUPPORT, 0o700)
     with open(os.open(os.path.join(SUPPORT, "backup.log"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a") as f:
         f.write(f"{now or datetime.datetime.now():%Y-%m-%d %H:%M} {text}\n")
 

@@ -160,6 +160,7 @@ class Backup(HistoryTest):
         folder, _, good = history.backup(NOW)
         self.assertEqual((NAME + "-check-me", False), (os.path.basename(folder), good))
         self.assertEqual(100, history.latest()[2]["readings"])
+        os.mkdir(os.path.join(self.root, "notes-check-me"))  # Not a backup.
         self.assertEqual([NOW], history.to_check())
         self.assertEqual(history.ALREADY, history.daily(NOW + datetime.timedelta(hours=1)))
 
@@ -260,6 +261,9 @@ class Job(HistoryTest):
 
     def test_log_is_private_and_holds_no_address(self):
         self.addCleanup(os.umask, os.umask(0o022))
+        os.makedirs(self.support, 0o755)
+        history.log("a line")
+        self.assertEqual(0o700, os.stat(self.support).st_mode & 0o777)
         self.phone.write("devices", "192.0.2.7:5555\toffline\n")
         self.assertIn("not backed up: Can't reach the phone", self.run_job())
         with mock.patch.object(history, "daily", side_effect=OSError("192.0.2.7")):

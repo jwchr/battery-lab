@@ -186,7 +186,8 @@ class Backup(HistoryTest):
 
     def test_checksums_can_be_checked_without_this_tool(self):
         folder = history.backup(NOW)[0]
-        subprocess.run(["/usr/bin/shasum", "-a", "256", "-c", history.SUMS], cwd=folder, check=True, capture_output=True)
+        tool = ["sha256sum"] if shutil.which("sha256sum") else ["shasum", "-a", "256"]
+        subprocess.run([*tool, "-c", history.SUMS], cwd=folder, check=True, capture_output=True)
         self.assertEqual(0o600, os.stat(os.path.join(folder, history.SUMS)).st_mode & 0o777)
 
     def test_a_backup_made_by_hand_has_no_checksums_and_still_counts(self):

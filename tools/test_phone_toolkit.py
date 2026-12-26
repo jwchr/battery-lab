@@ -160,6 +160,10 @@ def app_ops(name, chat="foreground", game="ignore", own="allow"):
 for _name in phone.PERMISSIONS:
     DUMPS[f"dumpsys appops --op {_name}"] = app_ops(_name)
 
+DUMPS[f"dumpsys appops --op {phone.BACKGROUND}"] = app_ops(phone.BACKGROUND)
+for _name in phone.ANIMATIONS:
+    DUMPS[f"settings --user 0 get global {_name}"] = "1.0\n"
+
 # Runs a command only when it is exactly one the toolkit is meant to send, with the made-up Android programs
 # first on the path. That way the filters that belong on the phone are tested too, and nothing else can run.
 FAKE_ADB = r"""#!/bin/sh
@@ -410,7 +414,7 @@ class Reading(ToolkitTest):
         self.assertShows("security", "did not give its security update date")
 
     def test_security_answers_in_an_unknown_form_are_errors(self):
-        for command in (c for c in DUMPS if c.startswith(("settings", "getprop"))):
+        for command in (c for c in DUMPS if c.startswith(("settings --user 0 get secure", "getprop"))):
             for output in ("Something new\n", "com.example.chat\n", "com.example.chat/.A:junk\n"):
                 with self.subTest(command=command, output=output), self.assertRaises(phone.PhoneError):
                     self.phone.answer(command, output)
@@ -425,6 +429,7 @@ class Reading(ToolkitTest):
 
     def test_a_failed_read_never_looks_like_nothing_found(self):
         for name, sent in phone.READS.items():
+            sent = sent.replace("$k", next(iter(phone.ANIMATIONS)))
             command = next(c for c in sorted(DUMPS, key=len, reverse=True) if c in sent)
             self.phone.answer(command, DUMPS[command], fails=True)
             with self.subTest(name), self.assertRaises(phone.PhoneError):
@@ -471,15 +476,17 @@ class Reading(ToolkitTest):
                 r"appops --op [A-Z_]+)")
         plain = (r"pm list packages --user 0( -3)? -U|getprop [a-z_.]+|settings --user 0 get secure \w+|"
                  r"cmd package query-receivers --user 0 --brief -a [A-Za-z_.]+")
-        match = re.fullmatch(rf"{dump}|{plain}|set -o pipefail; {dump} \| awk (-F, )?'(?P<filter>[^']*)'", command)
+        loop = r"for k in( [a-z_]+)+; do settings --user 0 get global \$k \|\| exit 1; done"
+        match = re.fullmatch(rf"{dump}|{plain}|{loop}|set -o pipefail; {dump} \| awk (-F, )?'(?P<filter>[^']*)'", command)
         return bool(match) and not re.search(r"system|getline|close|>|(?<!\|)\|(?!\|)", match["filter"] or "")
 
     def test_only_the_fixed_reads_are_sent_and_none_can_change_the_phone(self):
         for tool in look.TOOLS:
             look.run(tool, TODAY)
         sent = {line.split(" shell ", 1)[1] for line in self.phone.log().splitlines() if " shell " in line}
-        # "since_full" belongs to the Battery Lab page; its own test is in test_phone_history.py.
-        self.assertEqual({phone.IDENTIFY, *phone.READS.values()} - {phone.READS["since_full"]}, sent)
+        # These belong to other pages, with their own tests in test_phone_history.py and test_phone_changes.py.
+        others = {phone.READS[name] for name in ("since_full", "ops_" + phone.BACKGROUND, "animations")}
+        self.assertEqual({phone.IDENTIFY, *phone.READS.values()} - others, sent)
         for command in phone.READS.values():
             self.assertTrue(self.only_reads(command), command)
         for command in ("dumpsys battery; reboot", "dumpsys battery && reboot", "dumpsys battery reset",
@@ -558,7 +565,8 @@ class Page(ToolkitTest):
         self.assertRegex(body, r"[0-9a-f]{8} · \d{6} \d{4}")
         self.assertEqual("", self.phone.log())
         links = [f"/toolkit/{tool}" for tool in look.TOOLS]
-        self.assertEqual([*links, "/toolkit/history", "/toolkit/photos"], re.findall(r"href='(/toolkit/\w+)'", body))
+        self.assertEqual([*links, "/toolkit/background", "/toolkit/speed", "/toolkit/history",
+                          "/toolkit/photos"], re.findall(r"href='(/toolkit/\w+)'", body))
         for link in links:
             response, body = self.get(link)
             self.assertEqual(200, response.status)

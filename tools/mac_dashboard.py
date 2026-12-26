@@ -34,7 +34,7 @@ import time
 import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from phone_toolkit import history, look, phone, photos  # noqa: E402  (this folder has to be on the path first)
+from phone_toolkit import changes, history, look, names, phone, photos, readers  # noqa: E402  (this folder has to be on the path first)
 
 HOST, PORT = "127.0.0.1", 8765
 ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
@@ -155,9 +155,11 @@ text-decoration:none;border:1px solid #cdd6e0}nav a[aria-current]{background:#24
 color:inherit;text-decoration:none}.tools a:hover,.tools a:focus-visible{border-color:#24456b}.tools b{display:block;
 font-size:15px;margin-bottom:2px}.tools span{color:#5f6975}.summary{font-size:18px;line-height:1.4;margin:16px 0}
 .result table{font-size:14px;margin:20px 0 8px}.result caption,.result h3{text-align:left;font-weight:600;font-size:15px;
-margin:0;padding:0 0 6px}.result td,.result th{padding:8px 6px;vertical-align:top;overflow-wrap:break-word}
+margin:0;padding:0 0 6px}.result h3{margin-top:20px}.result td,.result th{padding:8px 6px;vertical-align:top;overflow-wrap:break-word}
 .result tbody th{font-weight:400;overflow-wrap:anywhere}.result thead th{color:#5f6975;font-weight:500}.result small{display:block;color:#5f6975;
-font-size:12px}form{margin:16px 0 8px}progress{width:100%;height:12px;accent-color:#24456b}button.btn{border:0;font:inherit;cursor:pointer}details{margin:8px 0}details summary{cursor:pointer;color:#24456b}.result .quiet,header .quiet{color:#5f6975;line-height:1.45}"""
+font-size:12px}form{margin:16px 0 8px}progress{width:100%;height:12px;accent-color:#24456b}button.btn{border:0;font:inherit;cursor:pointer}
+.btn.plain{background:none;color:#24456b;box-shadow:inset 0 0 0 1px #cdd6e0}.result td a{display:inline-block;margin:-8px;padding:8px 14px;color:#24456b}
+details{margin:8px 0}details summary{cursor:pointer;color:#24456b}.result .quiet,header .quiet{color:#5f6975;line-height:1.45}"""
 
 
 def stamp():
@@ -182,23 +184,33 @@ def shell(title, content, toolkit):
             f"<span class=quiet>{html.escape(STAMP)}</span></header><nav>{tabs}</nav>{content}</html>")
 
 
+ALL_TOOLS = "<a class='btn plain' href='/toolkit'>All tools</a>"
+
+
 def toolkit_menu():
-    return "<p>Press one to read it from the phone. Nothing on the phone is changed.</p><ul class=tools>" + "".join(
+    return "<h2>Look</h2><p>Nothing on the phone is changed.</p><ul class=tools>" + "".join(
         f"<li><a href='/toolkit/{key}'><b>{html.escape(title)}</b><span>{html.escape(about)}</span></a></li>"
         for key, (title, about, _) in look.TOOLS.items()) + (
+        "</ul><h2>Change</h2><p>Each one asks first and can be undone.</p><ul class=tools>" + "".join(
+            f"<li><a href='/toolkit/{kind}'><b>{title}</b><span>{html.escape(about)}</span></a></li>"
+            for kind, (title, about) in CHANGES.items()) +
         "</ul><h2>Back up</h2><ul class=tools><li><a href='/toolkit/history'><b>Battery history</b>"
         "<span>The copy of the Battery Lab history on this Mac</span></a></li><li><a href='/toolkit/photos'>"
         "<b>Photos</b><span>Copy the phone's photos to this Mac, full quality</span></a></li></ul>")
 
 
-TOKENS = collections.deque(maxlen=20)  # One per form shown; each works once.
+TOKENS = collections.OrderedDict()  # {token: (page, what it does)}, one per form shown. Each works once.
 NOTICE = []  # What the last button press did, shown once.
 
 
-def button(path, label):
-    """A form for something that does more than read. See Handler.do_POST for the checks."""
-    TOKENS.append(secrets.token_urlsafe(24))
-    return (f"<form method=post action='{path}'><input type=hidden name=token value='{TOKENS[-1]}'>"
+def button(path, label, action):
+    """A form for something that does more than read. The page only gets a token; what it does stays here.
+    A text returned by `action` is shown once on the next page. See Handler.do_POST for the checks."""
+    token = secrets.token_urlsafe(24)
+    TOKENS[token] = path, action
+    while len(TOKENS) > 20:
+        TOKENS.popitem(last=False)
+    return (f"<form method=post action='{html.escape(path)}'><input type=hidden name=token value='{token}'>"
             f"<button class=btn>{html.escape(label)}</button></form>")
 
 
@@ -229,9 +241,8 @@ def history_page():
     if odd:
         rows.append(("Copies to check", f"{len(odd)} with fewer readings than the backup before"))
     return (f"<div class=result>{told()}{look.summary(says)}{look.table('Backups on this Mac', ['', ''], rows)}"
-            + button("/toolkit/history", "Back up now") + "<p class=quiet>Copies the history from the phone and checks "
-            "the copy. Nothing on the phone is changed, and no backup is ever deleted or replaced.</p></div>"
-            "<a class=btn href='/toolkit'>All tools</a>")
+            + button("/toolkit/history", "Back up now", history_press) + "<p class=quiet>Copies the history from the phone and checks "
+            "the copy. Nothing on the phone is changed, and no backup is ever deleted or replaced.</p></div>" + ALL_TOOLS)
 
 
 def history_press():
@@ -268,7 +279,7 @@ def photos_done(job):
 
 
 def photos_page(copying):
-    job, end = photos.current, "<a class=btn href='/toolkit'>All tools</a>"
+    job, end = photos.current, ALL_TOOLS
     if copying:
         done = job.copied + job.already + job.failed
         rows = [("Copied", f"{job.copied:,}"), ("Already on the Mac", f"{job.already:,}"),
@@ -278,7 +289,7 @@ def photos_page(copying):
             if job.total else "Getting the list from the phone.")
             + (look.summary("Waiting for another chat to finish with the phone.") if job.waiting else "")
             + f"<progress aria-label='Copied so far' {f'max={max(job.total_size, 1)} value={job.done_size}' if job.total else ''}></progress>"
-            + look.table("So far", ["", ""], rows) + button("/toolkit/photos/stop", "Stop") + "<p class=quiet>You can "
+            + look.table("So far", ["", ""], rows) + button("/toolkit/photos/stop", "Stop", photos_stop) + "<p class=quiet>You can "
             "leave this page. Keep the dashboard running and the phone on the home Wi-Fi.</p></div>" + end)
     result = f"<div class=result>{told()}{look.summary(photos_done(job)) if job else ''}"
     try:
@@ -291,8 +302,8 @@ def photos_page(copying):
             ("Videos on the phone", f"{len(videos):,}, {size(videos)}"),
             ("Room on the Mac", f"{max(space, 0) / 1e9:.1f} GB, with 10 GB kept free"),
             ("Folder", "Pictures, then Phone Photos")]
-    return (result + look.table("Phone and Mac", ["", ""], rows) + button("/toolkit/photos", "Copy photos")
-            + (button("/toolkit/photos/videos", "Copy photos and videos") if videos else "")
+    return (result + look.table("Phone and Mac", ["", ""], rows) + button("/toolkit/photos", "Copy photos", photos_start)
+            + (button("/toolkit/photos/videos", "Copy photos and videos", lambda: photos_start(videos=True)) if videos else "")
             + "<p class=quiet>Copies the camera and pictures folders. Files already on the Mac are skipped and never "
             "replaced. Nothing on the phone is changed or deleted. Photos go first, and the copy stops when only 10 GB "
             "is left free on the Mac.</p></div>" + end)
@@ -310,9 +321,109 @@ def photos_stop():
     return "Stopping after this file."
 
 
-# What each button runs. A returned text is shown once on the next page.
-BUTTONS = {"/toolkit/history": history_press, "/toolkit/photos": photos_start,
-           "/toolkit/photos/videos": lambda: photos_start(videos=True), "/toolkit/photos/stop": photos_stop}
+MODES = {"allow": "Can run", "default": "Can run", "ignore": "Stopped", "deny": "Stopped"}
+
+
+def pace(value):
+    """An animation speed in plain words. Never set means normal."""
+    number = 1 if value is None else float(value)
+    return {0: "Off", 0.5: "Fast", 1: "Normal"}.get(number, f"{number:g} times the normal length")
+
+
+def undo_list(kind):
+    rows = []
+    for entry in reversed(changes.saved(kind)):
+        if kind == "speed":
+            what = f"Animations, before: {', '.join(dict.fromkeys(map(pace, entry['before'].values())))}"
+        else:
+            what = look.named(names.app(next(iter(entry["before"]))))
+        unsure = " (not known if it worked)" if entry["state"] == "started" else ""
+        rows.append((what, look.when(entry["time"], datetime.date.today()) + unsure, look.Raw(f"<a href='/toolkit/{kind}/undo-{int(entry['id'])}'>Undo</a>")))
+    return look.table("Changed from here", ["What", "When", ""], rows) if rows else ""
+
+
+def background_page():
+    """Tool 9. Looking at this page changes nothing: each app leads to its own confirm screen."""
+    states, _ = changes.apps(phone.find())
+    pairs = sorted(((names.app(p), state) for p, state in states.items()), key=lambda pair: pair[0][0].lower())
+    can, stopped, other = ([p for p, state in pairs if state == s] for s in ("runs", "stopped", "elsewhere"))
+    says = f"{count(len(can), 'app')} you installed can run in the background. {len(stopped):,} can't."
+    more = (f"<details><summary>{count(len(stopped), 'app')} already stopped</summary>"
+            + look.table("Already stopped", ["App"], [(look.named(p),) for p in stopped]) + "</details>" if stopped else "")
+    if other:
+        more += look.table("Change these in the phone's Settings", ["App"], [(look.named(p),) for p in other])
+    return (look.summary(says) + undo_list("background")
+            + look.table("Can run in the background", ["App", ""], [
+                (look.named(p), look.Raw(f"<a href='/toolkit/background/{html.escape(p[1])}'>Stop</a>")) for p in can])
+            + more + look.note("Samsung's own apps and Battery Lab are never listed for changing. The phone may also stop "
+                               "or allow apps by itself."))
+
+
+def speed_page():
+    """Tool 10."""
+    now = changes.speeds(phone.find())
+    links = "".join(f"<li><a href='/toolkit/speed/{key}'><b>{label}</b><span>{about}</span></a></li>" for key, label, about in (
+        ("off", "Off", "Quickest. Some loading circles stand still"),
+        ("fast", "Fast", "Half the normal time"), ("normal", "Normal", "As the phone came")))
+    return (look.table("Animations now", ["", ""], [(label, pace(now[name])) for name, label in phone.ANIMATIONS.items()])
+            + undo_list("speed") + f"<h3>Change to</h3><ul class=tools>{links}</ul>"
+            + look.note("This makes the phone feel quicker. It does not change the battery much."))
+
+
+def confirm_page(kind, choice):
+    """What a change would do. Only the button on it changes anything."""
+    if number := re.fullmatch(r"undo-(\d{1,9})", choice):
+        change, label = changes.undo(kind, int(number[1])), "Put it back"
+        says, effect = "Put this back the way it was?", "This stays in the undo list until the phone shows the old setting."
+    elif kind == "speed":
+        change, label = changes.speed(choice), f"Set to {changes.SPEEDS[choice][0]}"
+        says = f"Set animations to {changes.SPEEDS[choice][0]}?"
+        effect = ("With animations off, loading circles in some apps stand still, which can look frozen. "
+                  if choice == "off" else "") + "You can undo this from the Faster animations page."
+    else:
+        change, label = changes.stop(choice), "Stop it in the background"
+        says = f"Stop {names.app(choice)[0]} from running in the background?"
+        effect = ("It still works when you open it. Its messages, alerts, alarms or syncing can come late, or only when "
+                  "you open it. You can undo this from the Stop background apps page.")
+    if kind == "speed":
+        rows = [(phone.ANIMATIONS[n], pace(old), pace(change.wanted[n])) for n, old in change.before.items()]
+    else:
+        rows = [(look.named(names.app(n)), MODES[old], MODES[change.wanted[n]]) for n, old in change.before.items()]
+    if not rows:
+        says, label = "That app is no longer on the phone. Take it off the undo list?", "Take it off"
+        effect = "Nothing on the phone changes."
+    return (look.summary(says) + (look.table("What changes", ["", "Now", "After"], rows) if rows else "") + look.note(effect)
+            + button(f"/toolkit/{kind}/{choice}", label, lambda: change_press(change)))
+
+
+def change_press(change):
+    try:
+        return changes.run(change)
+    except phone.PhoneError as e:
+        return str(e)
+    except readers.Unreadable:
+        return "The phone answered in a form this tool doesn't know, so nothing was changed."
+    except Exception as e:  # keep serving; the type only, because the text can hold a path
+        return f"The change did not finish ({type(e).__name__}). Check it here before trying again."
+
+
+def change_page(path):
+    """Tools 9 and 10: the page itself, or the confirm screen for one choice."""
+    kind, _, choice = path.partition("/")
+    try:
+        content = confirm_page(kind, choice) if choice else {"background": background_page, "speed": speed_page}[kind]()
+    except phone.PhoneError as e:
+        content = look.summary(str(e))
+    except readers.Unreadable:
+        content = look.summary("The phone answered, but in a form this tool doesn't know. Nothing was changed.")
+    back = f"<a class='btn plain' href='/toolkit/{kind}'>Back</a> " if choice else ""
+    return f"<div class=result>{told()}{content}</div>{back}{ALL_TOOLS}"
+
+
+CHANGES = {"background": ("Stop background apps", "Keep an app from running when you aren't using it"),
+           "speed": ("Faster animations", "Make screens open and close quicker")}
+CHANGE_PATH = re.compile(r"/toolkit/(background(/[A-Za-z][A-Za-z0-9_.]{0,250}|/undo-\d{1,9})?|speed(/(off|fast|normal|undo-\d{1,9}))?)")
+PRESSED = {"/toolkit/history", "/toolkit/photos", *(f"/toolkit/{kind}" for kind in CHANGES)}  # Pages with buttons.
 
 
 def toolkit_result(key):
@@ -323,7 +434,7 @@ def toolkit_result(key):
     except Exception as e:  # keep serving; the type is enough to look into it and can't hold phone data
         content = f"<p class=summary>Something went wrong in this tool ({type(e).__name__}). Nothing was changed.</p>"
     return (f"<div class=result>{content}</div><p class=quiet>Read {time.strftime('%a %b %-d, %-I:%M %p')}</p>"
-            f"<a class=btn href='/toolkit/{key}'>Read again</a> <a class=btn href='/toolkit'>All tools</a>")
+            f"<a class=btn href='/toolkit/{key}'>Read again</a> {ALL_TOOLS}")
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -340,6 +451,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             title = "Battery history backup"
         elif self.path == "/toolkit/photos":
             title = "Photo backup"
+        elif CHANGE_PATH.fullmatch(self.path):
+            title = CHANGES[tool.split("/")[0]][0]
         elif self.path == "/toolkit" or (self.path.startswith("/toolkit/") and tool in look.TOOLS):
             title = "Phone Toolkit" if self.path == "/toolkit" else look.TOOLS[tool][0]
         else:
@@ -357,6 +470,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             content = history_page()
         elif self.path == "/toolkit/photos":
             content = photos_page(copying)
+        elif CHANGE_PATH.fullmatch(self.path):
+            content = change_page(tool)
         elif title != "Battery Lab":
             content = toolkit_result(tool)
         else:
@@ -386,16 +501,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_error(403)
             return
         token = urllib.parse.parse_qs(self.rfile.read(int(length)).decode("utf-8", "replace")).get("token", [""])[0]
-        if self.path not in BUTTONS:
+        page = "/".join(self.path.split("/")[:3])
+        path, action = TOKENS.get(token, (self.path, None))
+        if page not in PRESSED or path != self.path:
             self.send_error(404)
             return
-        if token in TOKENS:
-            TOKENS.remove(token)
-            NOTICE[:] = filter(None, [BUTTONS[self.path]()])
+        if action:
+            del TOKENS[token]
+            NOTICE[:] = filter(None, [action()])
         else:
             NOTICE[:] = ["That page was out of date, so nothing was done. Press the button again."]
         self.send_response(303)  # Reloading the next page can't repeat this.
-        self.send_header("Location", "/".join(self.path.split("/")[:3]))
+        self.send_header("Location", page)
         self.send_header("Content-Length", "0")
         self.end_headers()
 

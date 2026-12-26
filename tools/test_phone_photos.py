@@ -171,6 +171,15 @@ class Copying(PhotosTest):
         self.assertEqual((0, "A folder inside the photo folder is a git project, so the copy stopped."), (copied, message))
         self.assertEqual({"DCIM/.git/config": b""}, self.files())
 
+    def test_a_link_into_a_git_project_gets_no_photos(self):
+        self.add("repo/.git/config", b"", root=self.dest)
+        os.makedirs(os.path.join(self.dest, "repo", "Camera"))
+        os.makedirs(os.path.join(self.dest, "DCIM"))
+        os.symlink(os.path.join(self.dest, "repo", "Camera"), os.path.join(self.dest, "DCIM", "Camera"))
+        copied, *_, message = self.copy()
+        self.assertEqual((0, "A folder inside the photo folder is a git project, so the copy stopped."), (copied, message))
+        self.assertEqual([], os.listdir(os.path.join(self.dest, "repo", "Camera")))
+
     def test_a_file_that_grew_is_cut_off_at_the_size_that_was_planned(self):
         self.add("DCIM/Camera/one.jpg", b"x" * 5000)
         work = os.path.join(self.dest, "work")

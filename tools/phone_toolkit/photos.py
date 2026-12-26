@@ -114,7 +114,8 @@ def _checksums(serial, batch):
 def _place(serial, item, checksum, dest, work):
     """Copies one file. False when the Mac already has it."""
     folder, name = os.path.split(os.path.join(dest, item.path))
-    if {"", ".", ".."} & set(item.path.split("/")) or os.path.commonpath([os.path.realpath(folder), dest]) != dest:
+    folder = os.path.realpath(folder)  # A link in the photo folder could lead somewhere else.
+    if {"", ".", ".."} & set(item.path.split("/")) or os.path.commonpath([folder, dest]) != dest:
         raise OSError("outside the photo folder")
     inside = folder
     while inside != dest:

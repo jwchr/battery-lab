@@ -30,4 +30,5 @@
   ```
 
   It fails when a test fails, and `app/build/outputs/androidTest-results/connected/debug/` holds the count. A count of 0 means the tests did not run. The quiet check does not run these; on GitHub the `device-tests` check does, for non-draft PRs that touch `app/`, the root Gradle files or the workflow itself.
-- **Mac tool tests:** `python3 -m unittest tools/test_mac_tool_regressions.py` (no phone needed).
+- **Mac tool tests:** `python3 -m unittest tools/test_mac_tool_regressions.py tools/test_phone_toolkit.py` (no phone needed; `tools/quiet-check.sh` runs both).
+- **Phone Toolkit:** open `http://127.0.0.1:8765/toolkit` while `tools/mac_dashboard.py` is running. It reads one thing from the phone per button and changes nothing. Plan and limits: `docs/plans/phone-toolkit.md`.

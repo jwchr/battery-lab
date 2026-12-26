@@ -11,6 +11,9 @@ Mac: the server listens on localhost, and the page loads no outside scripts or f
 The page is refreshed from the phone each time you press "Pull again". It shows counts, recent
 levels, forecasts, journal and capability status. From dumpsys it shows only a fixed list of
 battery keys and the batterystats summary lines (never the per-app list).
+
+The Phone Toolkit page (/toolkit) reads one thing from the phone each time a button is pressed. Its
+results, per-app lists included, are shown once and never saved. See docs/plans/phone-toolkit.md.
 """
 import contextlib
 import html
@@ -24,6 +27,9 @@ import sys
 import tempfile
 import time
 import urllib.parse
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from phone_toolkit import look, phone  # noqa: E402  (this folder has to be on the path first)
 
 PKG = "com.batterylab.personal"
 HOST, PORT = "127.0.0.1", 8765
@@ -149,7 +155,57 @@ color:#1e3550;background:#fbf8f2}h1{font-size:26px}h2{font-size:16px;margin-top:
 table{border-collapse:collapse;width:100%;font-size:12.5px}td,th{border-bottom:1px solid #eae4da;padding:4px 6px;text-align:left}
 .quiet{color:#7c8592}.spark{width:100%;height:90px;background:#fff;border:1px solid #ece5d8;border-radius:8px}
 pre{background:#fff;border:1px solid #ece5d8;border-radius:8px;padding:10px;white-space:pre-wrap}
-a.btn{display:inline-block;padding:6px 12px;border-radius:14px;background:#24456b;color:#fff;text-decoration:none}"""
+a.btn{display:inline-block;padding:6px 12px;border-radius:14px;background:#24456b;color:#fff;text-decoration:none}
+*{box-sizing:border-box}header{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:baseline;justify-content:space-between}
+header h1{margin:0}nav{display:flex;gap:8px;margin:12px 0 20px}nav a{padding:8px 14px;border-radius:14px;color:#24456b;
+text-decoration:none;border:1px solid #cdd6e0}nav a[aria-current]{background:#24456b;color:#fff;border-color:#24456b}
+.tools{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:12px;padding:0;list-style:none}
+.tools a{display:block;height:100%;padding:14px 16px;background:#fff;border:1px solid #ece5d8;border-radius:12px;
+color:inherit;text-decoration:none}.tools a:hover,.tools a:focus-visible{border-color:#24456b}.tools b{display:block;
+font-size:15px;margin-bottom:2px}.tools span{color:#5f6975}.summary{font-size:18px;line-height:1.4;margin:16px 0}
+.result table{font-size:14px;margin:20px 0 8px}.result caption,.result h3{text-align:left;font-weight:600;font-size:15px;
+margin:0;padding:0 0 6px}.result td,.result th{padding:8px 6px;vertical-align:top;overflow-wrap:break-word}
+.result tbody th{font-weight:400;overflow-wrap:anywhere}.result thead th{color:#5f6975;font-weight:500}.result small{display:block;color:#5f6975;
+font-size:12px}details{margin:8px 0}details summary{cursor:pointer;color:#24456b}.result .quiet,header .quiet{color:#5f6975;line-height:1.45}"""
+
+
+def stamp():
+    """Version and Eastern build time, like 'f415d8f3 · 261217 1616', from the commit this copy is on."""
+    try:
+        out = subprocess.run(["git", "-C", os.path.dirname(os.path.abspath(__file__)), "log", "-1",
+                              "--abbrev=8", "--date=format-local:%y%m%d %H%M", "--format=%h · %cd"],
+                             capture_output=True, timeout=10, env={**os.environ, "TZ": "America/New_York"})
+        return out.stdout.decode("utf-8", "replace").strip() or "version unknown"
+    except (OSError, subprocess.TimeoutExpired):
+        return "version unknown"
+
+
+STAMP = stamp()
+
+
+def shell(title, content, toolkit):
+    tabs = "".join(f"<a href='{href}'{' aria-current=page' if on else ''}>{label}</a>"
+                   for href, label, on in (("/", "Battery Lab", not toolkit), ("/toolkit", "Phone Toolkit", toolkit)))
+    return (f"<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width'>"
+            f"<title>{html.escape(title)}</title><style>{STYLE}</style><header><h1>{html.escape(title)}</h1>"
+            f"<span class=quiet>{html.escape(STAMP)}</span></header><nav>{tabs}</nav>{content}</html>")
+
+
+def toolkit_menu():
+    return "<p>Press one to read it from the phone. Nothing on the phone is changed.</p><ul class=tools>" + "".join(
+        f"<li><a href='/toolkit/{key}'><b>{html.escape(title)}</b><span>{html.escape(about)}</span></a></li>"
+        for key, (title, about, _) in look.TOOLS.items()) + "</ul>"
+
+
+def toolkit_result(key):
+    try:
+        content = look.run(key)
+    except phone.PhoneError as e:
+        content = f"<p class=summary>{html.escape(str(e))}</p>"
+    except Exception as e:  # keep serving; the type is enough to look into it and can't hold phone data
+        content = f"<p class=summary>Something went wrong in this tool ({type(e).__name__}). Nothing was changed.</p>"
+    return (f"<div class=result>{content}</div><p class=quiet>Read {time.strftime('%a %b %-d, %-I:%M %p')}</p>"
+            f"<a class=btn href='/toolkit/{key}'>Read again</a> <a class=btn href='/toolkit'>All tools</a>")
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -159,18 +215,33 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.headers.get("Host", "").strip().lower() not in ALLOWED_HOSTS:
             self.send_error(403)
             return
-        if self.path not in ("/", "/index.html"):
+        tool = self.path.removeprefix("/toolkit/")
+        if self.path in ("/", "/index.html"):
+            title = "Battery Lab"
+        elif self.path == "/toolkit" or (self.path.startswith("/toolkit/") and tool in look.TOOLS):
+            title = "Phone Toolkit" if self.path == "/toolkit" else look.TOOLS[tool][0]
+        else:
             self.send_error(404)
             return
-        try:
-            content = page()
-        except Exception as e:  # keep serving if adb or the copy fails
-            content = f"<p>Couldn't read the phone: {html.escape(str(e))}</p>"
-        body = (f"<!doctype html><meta charset=utf-8><title>Battery Lab</title><style>{STYLE}</style>"
-                f"<h1>Battery Lab</h1><a class=btn href='/'>Pull again</a>{content}").encode()
+        # Another website can't start a phone read by linking or embedding this address.
+        if self.headers.get("Sec-Fetch-Site", "none") not in ("none", "same-origin"):
+            self.send_error(403)
+            return
+        if self.path == "/toolkit":
+            content = toolkit_menu()
+        elif title != "Battery Lab":
+            content = toolkit_result(tool)
+        else:
+            try:
+                content = "<a class=btn href='/'>Pull again</a>" + page()
+            except Exception as e:  # keep serving if adb or the copy fails
+                content = f"<p>Couldn't read the phone: {html.escape(str(e))}</p>"
+        body = shell(title, content, title != "Battery Lab").encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         self.wfile.write(body)
 

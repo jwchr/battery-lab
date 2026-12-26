@@ -1,0 +1,139 @@
+"""The one place that talks to the phone. Standard library only.
+
+Reads are a fixed list (READS): a page can ask for one by name but can never supply a command.
+Error messages are written here and never include the phone's address, serial or raw output.
+"""
+import os
+import re
+import shutil
+import socket
+import subprocess
+
+PKG = "com.batterylab.personal"
+SDK_ADB = "/opt/homebrew/share/android-commandlinetools/platform-tools/adb"
+ADB = os.environ.get("ADB") or (SDK_ADB if os.path.exists(SDK_ADB) else shutil.which("adb") or SDK_ADB)
+PORT = 5037  # The one adb server the toolkit uses.
+
+PERMISSIONS = ("FINE_LOCATION", "COARSE_LOCATION", "RECORD_AUDIO", "CAMERA")
+
+
+def _filtered(dump, awk):
+    """A dump whose service can't be limited to one user. The filter runs on the phone, so records of a
+    Secure Folder or work profile (printed as u150a12, or as a uid from 100000 up) never reach the Mac."""
+    return f"set -o pipefail; {dump} | awk {awk}"
+
+
+# True in awk when the uid in a line's second word is the main user's.
+MAIN_USER = "$2 !~ /^u[1-9]/ && $2 !~ /^[1-9][0-9][0-9][0-9][0-9][0-9]/"
+
+# Every read the toolkit can make. Never `batterystats --checkin`: it hands over an old finished record and
+# deletes it from the phone.
+READS = {
+    "battery": "dumpsys battery",
+    "drain": _filtered("dumpsys batterystats --usage",
+                       r"""'/^    UID /{apps=1; if (""" + MAIN_USER + r""") print; next}"""
+                       r""" /\(on battery/{detail=1} !apps && !detail{print}'"""),
+    "counters": _filtered("dumpsys batterystats -c --charged",
+                          """-F, '$4=="bt" || ($4=="awl" && $2<100000)'"""),
+    "alarms": _filtered("dumpsys alarm",
+                        r"""'/Runtime uptime/{print} /Alarm Stats:/{on=1; print}"""
+                        r""" on && /wakeups:$/ && !/^ *(\*ACTIVE\* )?u[1-9]/"""
+                        r""" && !/^ *(\*ACTIVE\* )?[1-9][0-9][0-9][0-9][0-9][0-9]/{print}'"""),
+    "sleep": _filtered("dumpsys deviceidle", "'/^  Settings:/{print} /^(  [^ ].*)?$/{on = /Idling history:/} on{print}'"),
+    "heat": "dumpsys thermalservice",
+    "boot": "cmd package query-receivers --user 0 --brief -a android.intent.action.BOOT_COMPLETED",
+    "user_apps": "pm list packages --user 0 -3 -U",
+    "all_apps": "pm list packages --user 0 -U",
+    "patch": "getprop ro.build.version.security_patch",
+    "screen_readers": "settings --user 0 get secure enabled_accessibility_services",
+    "notification_readers": "settings --user 0 get secure enabled_notification_listeners",
+    **{f"ops_{name}": _filtered(f"dumpsys appops --op {name}",
+                                "'/^AppOps Service state/{print} /^ ? ?[^ ]/{on = (/^  Uid / && "
+                                f"{MAIN_USER})}} on{{print}}'")
+       for name in PERMISSIONS},
+}
+
+# Asked of every connected device, to pick the phone.
+IDENTIFY = ("echo hw=$(getprop ro.serialno); echo qemu=$(getprop ro.boot.qemu);"
+            " echo kind=$(getprop ro.build.characteristics);"
+            f" run-as {PKG} ls databases/battery_lab.db >/dev/null 2>&1 && echo history=yes")
+
+
+class PhoneError(Exception):
+    """A message that is safe to show on the page."""
+
+
+def _adb(*args, timeout=60):
+    try:
+        return subprocess.run([ADB, *args], capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL,
+                              env={**os.environ, "ADB_SERVER_SOCKET": f"tcp:127.0.0.1:{PORT}"})
+    except FileNotFoundError:
+        raise PhoneError("The adb program was not found on this Mac.") from None
+    except subprocess.TimeoutExpired:
+        raise PhoneError("The phone took too long to answer. Try again.") from None
+
+
+def _shell(serial, command, timeout=60):
+    return _adb("-s", serial, "shell", command, timeout=timeout)
+
+
+def server_version():
+    """The running adb server's version, asked over its port so nothing gets started. None if none runs."""
+    try:
+        with socket.create_connection(("127.0.0.1", PORT), timeout=5) as link, link.makefile("rb") as answer:
+            link.sendall(b"000chost:version")
+            if answer.read(4) != b"OKAY":
+                raise ValueError
+            return int(answer.read(int(answer.read(4), 16)), 16)
+    except ConnectionRefusedError:
+        return None
+    except (OSError, ValueError):
+        raise PhoneError("The adb helper on this Mac did not answer.") from None
+
+
+def _keep_server():
+    """adb replaces a running server of another version, which would cut off whoever is using it."""
+    running = server_version()
+    if running is None:
+        return
+    own = re.search(rb"version \d+\.\d+\.(\d+)", _adb("version", timeout=20).stdout)
+    if own is None or int(own.group(1)) != running:
+        raise PhoneError("Another version of the adb helper is running on this Mac, so the phone was not read.")
+
+
+def find():
+    """The serial of the one phone that holds the battery history. Never an emulator or the Watch."""
+    _keep_server()
+    listed = _adb("devices", timeout=20)
+    if listed.returncode != 0:
+        raise PhoneError("The adb helper on this Mac did not answer.")
+    lines = [line.split("\t") for line in listed.stdout.decode("utf-8", "replace").splitlines()[1:] if "\t" in line]
+    phones = {}
+    for serial, state in (line[:2] for line in lines):
+        if state != "device":
+            continue
+        # One line per value, so a missing one can't shift the others.
+        facts = _shell(serial, IDENTIFY, timeout=20).stdout.decode("utf-8", "replace").replace("\r\n", "\n")
+        values = dict(line.split("=", 1) for line in facts.split("\n") if "=" in line)
+        if (values.get("history") == "yes" and values.get("qemu") != "1"
+                and "watch" not in values.get("kind", "").split(",")):
+            # USB and Wi-Fi can list the same phone twice.
+            phones.setdefault(values.get("hw") or serial, serial)
+    if len(phones) == 1:
+        return next(iter(phones.values()))
+    if phones:
+        raise PhoneError("More than one phone with Battery Lab is connected. Disconnect one and try again.")
+    if any(line[1] == "unauthorized" for line in lines):
+        raise PhoneError("The phone is asking whether to trust this Mac. Unlock it and allow debugging.")
+    raise PhoneError("Can't reach the phone. Check that it is on the home Wi-Fi with Wireless debugging on.")
+
+
+def read(serial, name):
+    """Runs one read from READS and returns its text. A failed read raises; it never looks like 'nothing found'."""
+    result = _shell(serial, READS[name])
+    text = result.stdout.decode("utf-8", "replace").replace("\r\n", "\n")
+    # None of these reads is ever silent or prints to stderr when it works, not even one that finds nothing.
+    if result.returncode != 0 or result.stderr.strip() or not text or re.search(
+            r"^(Error|Security exception|Permission Denial|Can't find service)", text[:400], re.M):
+        raise PhoneError("The phone did not allow or could not finish this reading.")
+    return text

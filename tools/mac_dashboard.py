@@ -48,9 +48,9 @@ BATTERY_KEYS = re.compile(r"^\s*(level|scale|voltage|temperature|status|Charge c
 
 def pull(serial):
     """A checked copy of the phone's history in the temp folder; returns its path."""
-    for name in history.FILES:
+    for end in ("", "-wal", "-shm"):
         with contextlib.suppress(FileNotFoundError):
-            os.remove(os.path.join(WORK, name))
+            os.remove(os.path.join(WORK, history.DB + end))
     history.snapshot(serial, WORK)
     return os.path.join(WORK, history.DB)
 
@@ -203,7 +203,7 @@ def button(path, label):
 
 def history_page():
     """The backups on this Mac. Reads the Mac only; the phone is read when the button is pressed."""
-    last = history.latest()
+    last, odd = history.latest(), history.to_check()
     told = "".join(f"<p class=summary>{html.escape(NOTICE.pop())}</p>" for _ in NOTICE[:1])
     if last is None:
         says, rows = "There is no backup on this Mac yet.", []
@@ -212,6 +212,9 @@ def history_page():
         days = (datetime.datetime.now() - made).days
         says = (f"The last good backup is {days} days old. Check that the phone is on the home Wi-Fi with Wireless "
                 "debugging on." if days >= 3 else "The battery history is backed up.")
+        if odd and odd[-1] > made:
+            says = ("A newer copy holds fewer readings than the last good backup. Both are kept. Check the history in "
+                    "the Battery Lab app.")
         newest = datetime.datetime.fromtimestamp(facts["newest_ms"] / 1000) if facts["newest_ms"] else None
         rows = [("Last good backup", f"{made:%a %b %-d, %-I:%M %p}"),
                 ("Newest reading in it", f"{newest:%a %b %-d, %-I:%M %p}" if newest else None),
@@ -219,9 +222,8 @@ def history_page():
                 ("Folder", os.path.basename(folder))]
     rows += [("Backs up by itself", "yes, once a day" if history.installed() else "no"),
              ("Last automatic try", history.last_log() or "none yet")]
-    odd = history.to_check()
     if odd:
-        rows.append(("Copies to check", f"{odd} with fewer readings than the backup before"))
+        rows.append(("Copies to check", f"{len(odd)} with fewer readings than the backup before"))
     return (f"<div class=result>{told}{look.summary(says)}{look.table('Backups on this Mac', ['', ''], rows)}"
             + button("/toolkit/history", "Back up now") + "<p class=quiet>Copies the history from the phone and checks "
             "the copy. Nothing on the phone is changed, and no backup is ever deleted or replaced.</p></div>"

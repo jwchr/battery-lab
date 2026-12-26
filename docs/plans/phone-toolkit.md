@@ -146,8 +146,8 @@ helper app, `pm grant`, revoking permissions, `batterystats --reset` (it erases 
   good it stops before touching adb, so the phone is not woken again. It reads only. It takes the
   phone turn with the Mac chats' existing `phone-turn.sh` (outside this repo, also taken for
   installs) and gives it back; if another chat has the turn, it waits for the next hour.
-- Each backup follows the checks already in `docs/MAC.md`: copy `battery_lab.db`, `-wal` and `-shm`
-  into a new folder with a temporary name; hash the first two on the phone before and after, and
+- Each backup follows the checks already in `docs/MAC.md`: copy `battery_lab.db` and `-wal` (not
+  `-shm`, which SQLite rebuilds) into a new folder with a temporary name; hash both on the phone before and after, and
   retry later if they changed. **The Mac copies must have the same size and SHA-256 as the phone's.**
   This matters because SQLite skips a cut-off end of a `-wal` file and still says ok. Any failed adb
   command stops the backup, and a `-wal` that isn't there is told apart from one that couldn't be

@@ -47,6 +47,7 @@ class HistoryTest(base.ToolkitTest):
         # Nothing here may reach the Mac's real timed jobs.
         self.launchctl = self.stack.enter_context(mock.patch.object(history, "_launchctl"))
         self.launchctl.return_value.returncode = 0
+        self.stack.enter_context(mock.patch.object(history.time, "sleep"))
         for name, text in {"run-as": RUN_AS, "stat": STAT, "sha256sum": SHA}.items():
             self.phone.write(f"bin/{name}", text, 0o755)
         self.copies = [f"run-as {phone.PKG} cat databases/{name}" for name in history.FILES]
@@ -116,7 +117,7 @@ class Backup(HistoryTest):
         self.assertNothingKept(phone.PhoneError, "cut off")
 
     def test_a_change_during_the_copy_waits_for_another_time(self):
-        self.phone.write("on-cat", 'case "$2" in *-shm) printf x >> databases/battery_lab.db-wal;; esac\n')
+        self.phone.write("on-cat", 'case "$2" in *-wal) printf x >> databases/battery_lab.db-wal;; esac\n')
         self.assertNothingKept(history.Later, "saved something new")
 
     def test_a_missing_wal_is_fine_but_an_unreadable_one_is_not(self):
@@ -126,6 +127,19 @@ class Backup(HistoryTest):
         os.remove(wal)
         self.assertEqual(50, history.backup(NOW)[1]["readings"])
         self.assertFalse(os.path.exists(os.path.join(self.root, NAME, "battery_lab.db-wal")))
+
+    def test_a_cut_off_list_of_files_is_refused(self):
+        real = phone.shell
+
+        def shell(serial, command, **more):
+            result = real(serial, command, **more)
+            if command == history.FACTS:
+                result.stdout = result.stdout[:cut]
+            return result
+        whole = len(real("phone:1", history.FACTS).stdout)
+        for cut in (0, 20, whole // 2, whole - 3):
+            with self.subTest(cut), mock.patch.object(phone, "shell", shell):
+                self.assertNothingKept(phone.PhoneError, "did not let")
 
     def test_a_damaged_or_incomplete_history_is_refused(self):
         self.save(100, history.TABLES - {"experiments"})
@@ -146,7 +160,7 @@ class Backup(HistoryTest):
         folder, _, good = history.backup(NOW)
         self.assertEqual((NAME + "-check-me", False), (os.path.basename(folder), good))
         self.assertEqual(100, history.latest()[2]["readings"])
-        self.assertEqual(1, history.to_check())
+        self.assertEqual([NOW], history.to_check())
         self.assertEqual(history.ALREADY, history.daily(NOW + datetime.timedelta(hours=1)))
 
     def test_an_existing_backup_is_never_replaced(self):
@@ -196,6 +210,21 @@ class Backup(HistoryTest):
         self.phone.write("busy", "")
         self.assertNothingKept(history.Later, "Another chat")
         self.assertEqual(("", []), (self.phone.log(), self.turns()))
+
+    def test_a_turn_that_cannot_be_given_back_does_not_fail_a_good_backup(self):
+        real = subprocess.run
+
+        def run(command, **more):
+            if command[-1] == "give":
+                raise subprocess.TimeoutExpired(command, 20)
+            return real(command, **more)
+        with mock.patch.object(history.subprocess, "run", run):
+            self.assertTrue(history.backup(NOW)[2])
+        self.assertEqual([NAME], self.kept())
+
+    def test_the_index_file_is_not_needed(self):
+        os.remove(os.path.join(self.data, "battery_lab.db-shm"))
+        self.assertEqual(100, history.backup(NOW)[1]["readings"])
 
     def test_two_backups_at_once(self):
         with history._turn():
@@ -260,6 +289,13 @@ class Job(HistoryTest):
             history.install()
         self.assertFalse(history.installed())
 
+    def test_turning_it_on_again_waits_for_the_old_job_to_close(self):
+        answers = [mock.Mock(returncode=code) for code in (0, 5, 5, 0)]  # bootout, then three tries
+        self.launchctl.side_effect = answers
+        history.install()
+        self.assertTrue(history.installed())
+        self.assertEqual(4, self.launchctl.call_count)
+
 
 class Button(HistoryTest, base.Page):
     def setUp(self):
@@ -306,6 +342,21 @@ class Button(HistoryTest, base.Page):
     def test_an_old_backup_is_called_out(self):
         history.backup(datetime.datetime.now() - datetime.timedelta(days=5))
         self.assertIn("5 days old", self.get("/toolkit/history")[1])
+
+    def test_a_newer_copy_with_fewer_readings_is_the_first_thing_it_says(self):
+        now = datetime.datetime.now()
+        history.backup(now - datetime.timedelta(days=1))
+        self.assertIn("is backed up", self.get("/toolkit/history")[1])
+        self.save(40)
+        history.backup(now)
+        page = self.get("/toolkit/history")[1]
+        self.assertIn("<p class=summary>A newer copy holds fewer readings", page)
+        self.assertNotIn("is backed up", page)
+        self.save(120)  # Solved later: only the table still lists it.
+        history.backup(now + datetime.timedelta(minutes=1))
+        page = self.get("/toolkit/history")[1]
+        self.assertIn("is backed up", page)
+        self.assertIn("1 with fewer readings", page)
 
 
 class BatteryPage(HistoryTest, base.Page):

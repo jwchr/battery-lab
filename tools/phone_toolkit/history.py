@@ -20,6 +20,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 
 if __package__:
     from . import phone
@@ -33,7 +34,8 @@ TURN = os.path.expanduser("~/Projects/control-center/phone-turn.sh")  # Shared b
 LABEL = "com.batterylab.history-backup"
 AGENT = os.path.expanduser(f"~/Library/LaunchAgents/{LABEL}.plist")
 
-DB, WAL, SHM = FILES = ("battery_lab.db", "battery_lab.db-wal", "battery_lab.db-shm")
+# Not the -shm file: it is only an index that SQLite rebuilds from the -wal, and it can come and go at any time.
+DB, WAL = FILES = ("battery_lab.db", "battery_lab.db-wal")
 TABLES = {"readings", "experiments", "forecasts", "capability_probes", "probe_events", "context_journal"}
 GOOD = re.compile(r"phone-db-(\d{8}-\d{4}(?:\d\d)?)")
 CHECK = "-check-me"
@@ -41,11 +43,11 @@ SUMS = "checksums.txt"  # Saved with each backup. `shasum -a 256 -c checksums.tx
 KEEP_FREE = 1_000_000_000
 ALREADY = "today's backup is already there"
 
-# Size and SHA-256 of each file. "none" is a file that isn't there; a file that can't be read prints neither,
-# and "end" shows the list wasn't cut off.
+# Size and SHA-256 of each file. "none" is a file that isn't there; a file that can't be read, or a
+# list that was cut off, matches neither.
 FACTS = (f"run-as {phone.PKG} sh -c 'cd databases || exit 1; for f in {' '.join(FILES)}; do"
          ' if [ -e "$f" ]; then echo "$f $(stat -c %s "$f") $(sha256sum < "$f")"; else echo "$f none"; fi;'
-         " done; echo end'")
+         " done'")
 
 
 class Later(phone.PhoneError):
@@ -60,7 +62,7 @@ def _facts(serial):
         match = re.fullmatch(re.escape(name) + r" (?:none|(\d+) ([0-9a-f]{64})  ?-)\r?", line)
         if match:
             found[name] = (int(match[1]), match[2]) if match[1] else None
-    if result.returncode != 0 or len(found) != 3 or lines[3:4] not in (["end"], ["end\r"]) or not found[DB]:
+    if result.returncode != 0 or len(found) != len(FILES) or not found[DB]:
         raise phone.PhoneError("The phone did not let the history be read, so nothing was backed up.")
     return found
 
@@ -71,7 +73,7 @@ def _digest(path):
 
 
 def _sums(folder):
-    paths = [os.path.join(folder, name) for name in (DB, WAL)]
+    paths = [os.path.join(folder, name) for name in FILES]
     return "".join(f"{_digest(path)[1]}  {os.path.basename(path)}\n" for path in paths if os.path.exists(path))
 
 
@@ -126,10 +128,11 @@ def latest():
 
 
 def to_check():
-    """How many copies were set aside because they held fewer readings."""
+    """When each copy that held fewer readings was made, oldest first."""
     with contextlib.suppress(FileNotFoundError):
-        return sum(name.endswith(CHECK) for name in os.listdir(ROOT))
-    return 0
+        names = [name.removesuffix(CHECK) for name in os.listdir(ROOT) if name.endswith(CHECK)]
+        return sorted(filter(None, map(made, names)))
+    return []
 
 
 @contextlib.contextmanager
@@ -149,9 +152,10 @@ def _turn():
         try:
             yield
         finally:
-            if shared:
-                subprocess.run(["/bin/zsh", TURN, "give"], timeout=20, capture_output=True,
-                               stdin=subprocess.DEVNULL)
+            if shared:  # A turn that can't be given back runs out by itself, and the backup is still good.
+                with contextlib.suppress(OSError, subprocess.SubprocessError):
+                    subprocess.run(["/bin/zsh", TURN, "give"], timeout=20, capture_output=True,
+                                   stdin=subprocess.DEVNULL)
 
 
 def _copy(serial, name, target):
@@ -167,11 +171,9 @@ def snapshot(serial, folder, before=None):
         if before[name]:
             _copy(serial, name, os.path.join(folder, name))
             os.chmod(os.path.join(folder, name), 0o600)
-    after = _facts(serial)
-    # The -shm file is only an index that is rebuilt on opening, and may change while the app is open.
-    if any(before[name] != after[name] for name in (DB, WAL)):
+    if _facts(serial) != before:
         raise Later("The phone saved something new during the copy. It needs another try.")
-    for name in (DB, WAL):
+    for name in FILES:
         if before[name] and _digest(os.path.join(folder, name)) != before[name]:
             raise phone.PhoneError("The copy does not match the phone's file, so it was not kept.")
 
@@ -257,9 +259,12 @@ def install():
                        "StartInterval": 3600, "RunAtLoad": True, "ProcessType": "Background"}, f)
     domain = f"gui/{os.getuid()}"
     _launchctl("bootout", f"{domain}/{LABEL}")
-    if _launchctl("bootstrap", domain, AGENT).returncode != 0:
-        os.remove(AGENT)
-        raise phone.PhoneError("macOS did not accept the timed backup, so it was not turned on.")
+    for wait in (1, 2, 4, 0):  # macOS refuses the new job until the old one has finished closing.
+        if _launchctl("bootstrap", domain, AGENT).returncode == 0:
+            return
+        time.sleep(wait)
+    os.remove(AGENT)
+    raise phone.PhoneError("macOS did not accept the timed backup, so it was not turned on.")
 
 
 def remove():

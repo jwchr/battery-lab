@@ -103,18 +103,21 @@ def shell(serial, command, timeout=60, output=subprocess.PIPE):
     return _adb("-s", serial, "shell", command, timeout=timeout, output=output)
 
 
-def change(serial, kind, name, value):
-    """Changes one setting: an app's background mode, or an animation speed (None puts it back to never set)."""
+def change_command(kind, name, value):
+    """The command that sets an app's background mode, or an animation speed (None puts it back to never set)."""
     if (kind == "background" and re.fullmatch(r"[A-Za-z]\w*(\.\w+)+", name, re.A)
             and value in ("allow", "ignore", "deny", "default")):
-        command = f"cmd appops set --user 0 {name} {BACKGROUND} {value}"
+        return f"cmd appops set --user 0 {name} {BACKGROUND} {value}"
     elif kind == "speed" and name in ANIMATIONS and value is None:
-        command = f"settings --user 0 delete global {name}"
+        return f"settings --user 0 delete global {name}"
     elif kind == "speed" and name in ANIMATIONS and SPEED.fullmatch(value):
-        command = f"settings --user 0 put global {name} {value}"
-    else:
-        raise PhoneError("That is not a setting this tool can change.")
-    result = shell(serial, command, timeout=20)
+        return f"settings --user 0 put global {name} {value}"
+    raise PhoneError("That is not a setting this tool can change.")
+
+
+def change(serial, kind, name, value):
+    """Changes one setting."""
+    result = shell(serial, change_command(kind, name, value), timeout=20)
     if result.returncode != 0 or re.search(rb"Error|Exception|Permission Denial", result.stdout + result.stderr):
         raise PhoneError("The phone did not accept the change.")
 

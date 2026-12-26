@@ -15,7 +15,7 @@ SPEEDS = {"off": ("Off", "0"), "fast": ("Fast", "0.5"), "normal": ("Normal", "1"
 TIME = "%Y-%m-%d %H:%M:%S"
 SAMSUNG = re.compile(r"com\.(samsung|sec|osp|knox|wssyncmldm|ws)\b.*|.*samsung.*", re.I)
 
-# `before` and `wanted` hold one value per setting. `undoes` is the number of the saved change this puts back.
+# `before` and `wanted` hold one value per setting. `undoes` is the saved change this puts back.
 Change = collections.namedtuple("Change", "kind before wanted undoes")
 
 
@@ -76,12 +76,15 @@ def saved(kind=None):
         with open(_file(), encoding="utf-8") as f:
             entries = json.load(f)
         if not isinstance(entries, list) or not all(
-                e["id"] > 0 and e["kind"] and e["before"] and isinstance(e["before"], dict) and e["state"]
+                e["id"] > 0 and e["before"] and isinstance(e["before"], dict) and e["state"]
                 and datetime.datetime.strptime(e["time"], TIME) for e in entries):
             raise ValueError
+        for entry in entries:
+            for name, old in entry["before"].items():
+                phone.change_command(entry["kind"], name, old)  # Refuses what this tool could never put back.
     except FileNotFoundError:
         return []
-    except (OSError, ValueError, TypeError, KeyError):
+    except (OSError, ValueError, TypeError, KeyError, phone.PhoneError):
         raise Refused("The undo list on this Mac can't be read, so nothing was changed.") from None
     return [entry for entry in entries if kind in (None, entry["kind"])]
 
@@ -123,7 +126,7 @@ def undo(kind, number):
     if entry is None:
         raise Refused("That change is no longer in the undo list.")
     now = _now(phone.find(), entry["kind"], entry["before"])
-    return Change(entry["kind"], {name: now[name] for name in entry["before"] if name in now}, entry["before"], number)
+    return Change(entry["kind"], {name: now[name] for name in entry["before"] if name in now}, entry["before"], entry)
 
 
 def run(change):
@@ -142,7 +145,8 @@ def _run(change):
         if {n: now.get(n) for n in change.before} != change.before:
             raise Refused("The phone changed since that page was shown, so nothing was done. Look at it again.")
         entries = saved()
-        entry = next((e for e in entries if e["id"] == change.undoes), None)
+        # The whole saved change has to match: its number alone can belong to a newer one by now.
+        entry = next((e for e in entries if e == change.undoes), None)
         if change.undoes is None:
             entry = {"id": max((e["id"] for e in entries), default=0) + 1, "kind": change.kind, "state": "started",
                      "time": datetime.datetime.now().strftime(TIME), "before": change.before, "after": change.wanted}
@@ -176,5 +180,5 @@ def _run(change):
         return "Put back the way it was." if change.undoes else "Done. The phone shows the new setting."
     if change.kind == "speed" and any(not same(now[name], old) for name, old in change.before.items()):
         return ("Only part of it changed. " + " ".join(
-            f"{phone.ANIMATIONS[name]}: {'changed' if name in took else 'not changed'}." for name in change.before))
+            f"{phone.ANIMATIONS[name]}: {'as asked' if name in took else 'not changed'}." for name in change.before))
     return "Nothing was changed. " + (problem or "The phone kept its old setting.")

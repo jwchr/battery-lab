@@ -152,9 +152,12 @@ class Background(ChangesTest):
         change = changes.stop(CHAT)
         with mock.patch.object(os, "replace", side_effect=OSError):
             self.refused("can't be saved", changes.run, change)
-        soon = {"id": 1, "kind": "speed", "state": "done", "time": "soon", "before": {"a": "1"}}
-        listed = {"id": 1, "kind": "background", "state": "done", "time": "2026-12-01 10:00:00", "before": [CHAT]}
-        for text in ("{", "{}", '""', '[{"id": 1}]', "[1]", json.dumps([soon]), json.dumps([listed])):
+        window = next(iter(phone.ANIMATIONS))
+        soon = {"id": 1, "kind": "speed", "state": "done", "time": "soon", "before": {window: "1"}}
+        wrong = [soon] + [dict(soon, time="2026-12-01 10:00:00", kind=kind, before=before) for kind, before in (
+            ("background", [CHAT]), ("background", {CHAT: "null"}), ("speed", {"font_scale": "1"}),
+            ("speed", {window: 1}), ("other", {window: "1"}))]
+        for text in ("{", "{}", '""', '[{"id": 1}]', "[1]", *(json.dumps([entry]) for entry in wrong)):
             self.phone.write("support/changes.json", text)
             with self.subTest(text):
                 self.refused("can't be read", changes.run, change)
@@ -166,6 +169,18 @@ class Background(ChangesTest):
         with mock.patch.object(os, "replace", side_effect=OSError), self.assertRaisesRegex(changes.Refused, "can't be saved"):
             changes.run(back)
         self.assertEqual(before, (self.state(), self.made(), changes.saved()))
+
+    def test_an_old_undo_page_cannot_undo_a_newer_change_with_the_same_number(self):
+        changes.run(changes.stop(CHAT))
+        old_page = changes.undo("background", 1)
+        changes.run(changes.undo("background", 1))
+        changes.run(changes.stop(GAME))
+        changes.run(changes.stop(CHAT))
+        left = (self.state(), self.made(), changes.saved())
+        self.assertEqual([{GAME: "default"}, {CHAT: "default"}], [entry["before"] for entry in left[2]])
+        with self.assertRaisesRegex(changes.Refused, "no longer in the undo list"):
+            changes.run(old_page)
+        self.assertEqual(left, (self.state(), self.made(), changes.saved()))
 
     def test_a_phone_that_changed_after_the_confirm_screen_is_left_alone(self):
         change = changes.stop(CHAT)
@@ -243,7 +258,7 @@ class Speed(ChangesTest):
     def test_a_partly_done_change_says_so_and_undo_covers_only_that_part(self):
         self.phone.write(f"refuse-{self.MOVING}", "")
         says = changes.run(changes.speed("fast"))
-        self.assertIn("Only part of it changed. Windows: changed. Moving between screens: not changed.", says)
+        self.assertIn("Only part of it changed. Windows: as asked. Moving between screens: not changed.", says)
         self.assertEqual({self.WINDOW: None}, changes.saved()[0]["before"])
         changes.run(changes.undo("speed", 1))
         self.assertEqual(({}, []), (self.state(), changes.saved()))

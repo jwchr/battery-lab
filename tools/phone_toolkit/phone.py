@@ -68,10 +68,11 @@ READS = {
     "patch": "getprop ro.build.version.security_patch",
     "screen_readers": "settings --user 0 get secure enabled_accessibility_services",
     "notification_readers": "settings --user 0 get secure enabled_notification_listeners",
-    # "Unplaced" tells the reader a setting stood where none is expected, so it can't pass for "never set".
+    # "Unplaced" tells the reader a setting stood where none is expected, so it can't pass for "never set". Lines
+    # indented less only say who is watching the settings.
     **{f"ops_{name}": _filtered(f"dumpsys appops --op {name}",
                                 "'/^AppOps Service state/{print} /^ ? ?[^ ]/{uid = /^  Uid /; on = (uid && "
-                                f"{MAIN_USER})}} on{{print}} !uid && /{BACKGROUND}/{{print \"Unplaced\"}}'")
+                                f"{MAIN_USER})}} on{{print}} !uid && /^      {BACKGROUND}/{{print \"Unplaced\"}}'")
        for name in (*PERMISSIONS, BACKGROUND)},
     "animations": f"for k in {' '.join(ANIMATIONS)}; do settings --user 0 get global $k || exit 1; done",
 }

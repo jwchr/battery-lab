@@ -373,7 +373,7 @@ def speed_page():
 def confirm_page(kind, choice):
     """What a change would do. Only the button on it changes anything."""
     if number := re.fullmatch(r"undo-(\d{1,9})", choice):
-        change, label = changes.undo(int(number[1])), "Put it back"
+        change, label = changes.undo(kind, int(number[1])), "Put it back"
         says, effect = "Put this back the way it was?", "This stays in the undo list until the phone shows the old setting."
     elif kind == "speed":
         change, label = changes.speed(choice), f"Set to {changes.SPEEDS[choice][0]}"
@@ -391,6 +391,7 @@ def confirm_page(kind, choice):
         rows = [(look.named(names.app(n)), MODES[old], MODES[change.wanted[n]]) for n, old in change.before.items()]
     if not rows:
         says, label = "That app is no longer on the phone. Take it off the undo list?", "Take it off"
+        effect = "Nothing on the phone changes."
     return (look.summary(says) + (look.table("What changes", ["", "Now", "After"], rows) if rows else "") + look.note(effect)
             + button(f"/toolkit/{kind}/{choice}", label, lambda: change_press(change)))
 

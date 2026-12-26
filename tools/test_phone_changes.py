@@ -118,8 +118,11 @@ class Background(ChangesTest):
             self.phone.write("extra", extra)
             with self.subTest(extra), self.assertRaises(changes.readers.Unreadable):
                 changes.apps("phone:1")
-        self.phone.write("extra", "  Uid u150a201:\n    Package com.example.chat:\n      RUN_ANY_IN_BACKGROUND = ignore\n")
-        self.assertEqual("default", changes.apps("phone:1")[1][CHAT])
+        for extra in ("  Uid u150a201:\n    Package com.example.chat:\n      RUN_ANY_IN_BACKGROUND = ignore\n",
+                      "  Op mode watchers:\n    Op RUN_ANY_IN_BACKGROUND:\n      #0: ModeCallback{op=RUN_ANY_IN_BACKGROUND}\n"):
+            self.phone.write("extra", extra)
+            with self.subTest(extra):
+                self.assertEqual("default", changes.apps("phone:1")[1][CHAT])
 
     def test_stop_and_undo_put_back_exactly_what_was_there(self):
         for old in ("allow", "default"):
@@ -132,11 +135,11 @@ class Background(ChangesTest):
                 self.assertEqual({CHAT: "ignore", GAME: "deny"}, self.state())
                 entry, = changes.saved()
                 self.assertEqual(({CHAT: old}, "done"), (entry["before"], entry["state"]))
-                self.assertIn("Put back", changes.run(changes.undo(entry["id"])))
+                self.assertIn("Put back", changes.run(changes.undo("background", entry["id"])))
                 self.assertEqual({CHAT: old, GAME: "deny"}, self.state())
                 self.assertEqual([], changes.saved())
                 with self.assertRaisesRegex(changes.Refused, "no longer in the undo list"):
-                    changes.undo(entry["id"])
+                    changes.undo("background", entry["id"])
 
     def test_the_old_value_is_saved_before_the_phone_is_touched(self):
         with mock.patch.object(phone, "change", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
@@ -150,11 +153,19 @@ class Background(ChangesTest):
         with mock.patch.object(os, "replace", side_effect=OSError):
             self.refused("can't be saved", changes.run, change)
         soon = {"id": 1, "kind": "speed", "state": "done", "time": "soon", "before": {"a": "1"}}
-        for text in ("{", '[{"id": 1}]', "[1]", json.dumps([soon])):
+        listed = {"id": 1, "kind": "background", "state": "done", "time": "2026-12-01 10:00:00", "before": [CHAT]}
+        for text in ("{", "{}", '""', '[{"id": 1}]', "[1]", json.dumps([soon]), json.dumps([listed])):
             self.phone.write("support/changes.json", text)
             with self.subTest(text):
                 self.refused("can't be read", changes.run, change)
-                self.refused("can't be read", changes.undo, 1)
+                self.refused("can't be read", changes.undo, "background", 1)
+
+    def test_an_undo_that_cannot_be_saved_does_not_touch_the_phone(self):
+        changes.run(changes.stop(CHAT))
+        back, before = changes.undo("background", 1), (self.state(), self.made(), changes.saved())
+        with mock.patch.object(os, "replace", side_effect=OSError), self.assertRaisesRegex(changes.Refused, "can't be saved"):
+            changes.run(back)
+        self.assertEqual(before, (self.state(), self.made(), changes.saved()))
 
     def test_a_phone_that_changed_after_the_confirm_screen_is_left_alone(self):
         change = changes.stop(CHAT)
@@ -198,7 +209,7 @@ class Background(ChangesTest):
         changes.run(changes.stop(CHAT))
         self.install({GAME: 10202})
         sent = self.made()
-        self.assertIn("no longer on the phone", changes.run(changes.undo(1)))
+        self.assertIn("no longer on the phone", changes.run(changes.undo("background", 1)))
         self.assertEqual((sent, []), (self.made(), changes.saved()))
 
     def test_only_the_two_known_settings_can_be_sent(self):
@@ -221,7 +232,7 @@ class Speed(ChangesTest):
         before = self.state()
         self.assertIn("Done.", changes.run(changes.speed("off")))
         self.assertEqual(dict.fromkeys(sorted(phone.ANIMATIONS), "0"), self.state())
-        self.assertIn("Put back", changes.run(changes.undo(1)))
+        self.assertIn("Put back", changes.run(changes.undo("speed", 1)))
         self.assertEqual((before, []), (self.state(), changes.saved()))
 
     def test_never_set_counts_as_normal(self):
@@ -234,8 +245,19 @@ class Speed(ChangesTest):
         says = changes.run(changes.speed("fast"))
         self.assertIn("Only part of it changed. Windows: changed. Moving between screens: not changed.", says)
         self.assertEqual({self.WINDOW: None}, changes.saved()[0]["before"])
-        changes.run(changes.undo(1))
+        changes.run(changes.undo("speed", 1))
         self.assertEqual(({}, []), (self.state(), changes.saved()))
+
+    def test_a_refused_undo_of_one_part_says_what_happened(self):
+        self.set(self.WINDOW, "1")
+        self.phone.write(f"refuse-{self.MOVING}", "")
+        changes.run(changes.speed("fast"))
+        os.remove(os.path.join(self.phone.folder, f"refuse-{self.MOVING}"))
+        self.phone.write(f"refuse-{self.WINDOW}", "")
+        left = changes.saved()
+        self.assertEqual({self.WINDOW: "1"}, left[0]["before"])
+        self.assertIn("Nothing was changed. The phone did not accept", changes.run(changes.undo("speed", 1)))
+        self.assertEqual(left, changes.saved())
 
     def test_an_answer_in_an_unknown_form_is_an_error(self):
         for value in ("", "fast", "1\n1", "-1"):
@@ -309,11 +331,19 @@ class Pages(ChangesTest, base.Page):
             with self.subTest(path):
                 self.assertEqual(404, self.get(f"/toolkit/{path}")[0].status)
 
+    def test_an_undo_is_only_offered_on_its_own_tool(self):
+        changes.run(changes.stop(CHAT))
+        self.assertIn("<form", self.get("/toolkit/background/undo-1")[1])
+        body = self.get("/toolkit/speed/undo-1")[1]
+        self.assertIn("no longer in the undo list", body)
+        self.assertNotIn("<form", body)
+
     def test_a_removed_app_can_be_taken_off_the_list(self):
         changes.run(changes.stop(CHAT))
         self.install({GAME: 10202})
         body = self.get("/toolkit/background/undo-1")[1]
         self.assertIn("Take it off the undo list?", body)
+        self.assertNotIn("stays in the undo list", body)
         self.press("/toolkit/background/undo-1", self.token(body))
         self.assertIn("only taken off the undo list", self.get("/toolkit/background")[1])
 

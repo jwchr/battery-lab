@@ -75,8 +75,9 @@ def saved(kind=None):
     try:
         with open(_file(), encoding="utf-8") as f:
             entries = json.load(f)
-        if not all(e["id"] > 0 and e["kind"] and e["before"] and e["state"]
-                   and datetime.datetime.strptime(e["time"], TIME) for e in entries):
+        if not isinstance(entries, list) or not all(
+                e["id"] > 0 and e["kind"] and e["before"] and isinstance(e["before"], dict) and e["state"]
+                and datetime.datetime.strptime(e["time"], TIME) for e in entries):
             raise ValueError
     except FileNotFoundError:
         return []
@@ -117,8 +118,8 @@ def speed(choice):
     return Change("speed", before, dict.fromkeys(before, value), None)
 
 
-def undo(number):
-    entry = next((e for e in saved() if e["id"] == number), None)
+def undo(kind, number):
+    entry = next((e for e in saved(kind) if e["id"] == number), None)
     if entry is None:
         raise Refused("That change is no longer in the undo list.")
     now = _now(phone.find(), entry["kind"], entry["before"])
@@ -146,9 +147,9 @@ def _run(change):
             entry = {"id": max((e["id"] for e in entries), default=0) + 1, "kind": change.kind, "state": "started",
                      "time": datetime.datetime.now().strftime(TIME), "before": change.before, "after": change.wanted}
             entries.append(entry)
-            _save(entries)
         elif entry is None:
             raise Refused("That change is no longer in the undo list.")
+        _save(entries)  # For an undo too: a list that can't be saved must stop it before the phone is touched.
         problem = None
         try:
             for name, old in change.before.items():
@@ -173,7 +174,7 @@ def _run(change):
     took = [name for name in change.before if name in now and same(now[name], change.wanted[name])]
     if len(took) == len(change.before):
         return "Put back the way it was." if change.undoes else "Done. The phone shows the new setting."
-    if change.kind == "speed" and any(not same(now[name], change.before[name]) for name in now):
+    if change.kind == "speed" and any(not same(now[name], old) for name, old in change.before.items()):
         return ("Only part of it changed. " + " ".join(
             f"{phone.ANIMATIONS[name]}: {'changed' if name in took else 'not changed'}." for name in change.before))
     return "Nothing was changed. " + (problem or "The phone kept its old setting.")

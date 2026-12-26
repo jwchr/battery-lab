@@ -555,7 +555,7 @@ class Page(ToolkitTest):
         self.assertRegex(body, r"[0-9a-f]{8} · \d{6} \d{4}")
         self.assertEqual("", self.phone.log())
         links = [f"/toolkit/{tool}" for tool in look.TOOLS]
-        self.assertEqual([*links, "/toolkit/history"], re.findall(r"href='(/toolkit/\w+)'", body))
+        self.assertEqual([*links, "/toolkit/history", "/toolkit/photos"], re.findall(r"href='(/toolkit/\w+)'", body))
         for link in links:
             response, body = self.get(link)
             self.assertEqual(200, response.status)

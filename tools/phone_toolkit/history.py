@@ -68,14 +68,14 @@ def _facts(serial):
     return found
 
 
-def _digest(path):
+def digest(path):
     with open(path, "rb") as f:
         return os.path.getsize(path), hashlib.file_digest(f, "sha256").hexdigest()
 
 
 def _sums(folder):
     paths = [os.path.join(folder, name) for name in FILES]
-    return "".join(f"{_digest(path)[1]}  {os.path.basename(path)}\n" for path in paths if os.path.exists(path))
+    return "".join(f"{digest(path)[1]}  {os.path.basename(path)}\n" for path in paths if os.path.exists(path))
 
 
 def _unchanged(folder):
@@ -137,26 +137,31 @@ def to_check():
 
 
 @contextlib.contextmanager
-def _turn():
-    """One backup at a time, and not while another chat is using the phone."""
+def lock():
+    """One backup at a time, photos included."""
     os.makedirs(SUPPORT, mode=0o700, exist_ok=True)
     os.chmod(SUPPORT, 0o700)
-    with open(os.path.join(SUPPORT, "backup.lock"), "w") as lock:
+    with open(os.path.join(SUPPORT, "backup.lock"), "w") as held:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise Later("A backup is already running.") from None
-        shared = os.path.exists(TURN)
-        if shared and subprocess.run([SHELL, TURN, "take", "Battery Lab backup"], timeout=20,
-                                     capture_output=True, stdin=subprocess.DEVNULL).returncode != 0:
-            raise Later("Another chat is using the phone. The backup will wait.")
-        try:
-            yield
-        finally:
-            if shared:  # A turn that can't be given back runs out by itself, and the backup is still good.
-                with contextlib.suppress(OSError, subprocess.SubprocessError):
-                    subprocess.run([SHELL, TURN, "give"], timeout=20, capture_output=True,
-                                   stdin=subprocess.DEVNULL)
+        yield
+
+
+@contextlib.contextmanager
+def turn():
+    """Not while another chat is using the phone."""
+    shared = os.path.exists(TURN)
+    if shared and subprocess.run([SHELL, TURN, "take", "Battery Lab backup"], timeout=20,
+                                 capture_output=True, stdin=subprocess.DEVNULL).returncode != 0:
+        raise Later("Another chat is using the phone. The backup will wait.")
+    try:
+        yield
+    finally:
+        if shared:  # A turn that can't be given back runs out by itself, and the copy is still good.
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                subprocess.run([SHELL, TURN, "give"], timeout=20, capture_output=True, stdin=subprocess.DEVNULL)
 
 
 def _copy(serial, name, target):
@@ -175,7 +180,7 @@ def snapshot(serial, folder, before=None):
     if _facts(serial) != before:
         raise Later("The phone saved something new during the copy. It needs another try.")
     for name in FILES:
-        if before[name] and _digest(os.path.join(folder, name)) != before[name]:
+        if before[name] and digest(os.path.join(folder, name)) != before[name]:
             raise phone.PhoneError("The copy does not match the phone's file, so it was not kept.")
 
 
@@ -184,7 +189,7 @@ def backup(now=None):
     now = now or datetime.datetime.now()
     if phone.server_version() is None:
         raise Later("The adb helper isn't running on this Mac, so the phone can't be reached.")
-    with _turn():
+    with lock(), turn():
         serial = phone.find()
         os.makedirs(ROOT, mode=0o700, exist_ok=True)
         os.chmod(ROOT, 0o700)

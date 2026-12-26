@@ -253,6 +253,14 @@ class Copying(PhotosTest):
             self.assertIn("running low on space", photos.current.message)
         self.assertEqual({}, self.files())
 
+    def test_a_failed_copy_takes_no_room_from_the_next_file(self):
+        work = os.path.join(self.dest, "work")
+        self.add("copy", b"a failed copy", root=work)
+        room = lambda _: mock.Mock(free=0 if os.path.exists(os.path.join(work, "copy")) else 5)  # noqa: E731
+        item = photos.Item("DCIM/Camera/one.jpg", 5, 0)
+        with mock.patch.object(shutil, "disk_usage", room):
+            self.assertTrue(photos._place("phone:1", item, history.digest(f"{self.store}/{item.path}")[1], self.dest, work))
+
     def test_places_that_publish_or_upload_are_refused(self):
         home = os.path.join(self.folder, "home")
         os.makedirs(os.path.join(self.folder, "repo", ".git"))

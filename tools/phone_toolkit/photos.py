@@ -131,11 +131,11 @@ def _place(serial, item, checksum, dest, work):
         if (os.path.isfile(target) and not os.path.islink(target) and os.path.getsize(target) == item.size
                 and history.digest(target) == wanted):
             return False
-    if shutil.disk_usage(dest).free < item.size + KEEP_FREE:
-        raise Stop("The Mac is running low on space, so the copy stopped with 10 GB still free.")
     temporary = os.path.join(work, "copy")
     with contextlib.suppress(FileNotFoundError):
         os.remove(temporary)
+    if shutil.disk_usage(dest).free < item.size + KEEP_FREE:
+        raise Stop("The Mac is running low on space, so the copy stopped with 10 GB still free.")
     with open(temporary, "xb") as f:
         # One byte more than expected, so a file that grew is noticed without filling the Mac.
         result = phone.shell(serial, f"head -c {item.size + 1} " + shlex.quote(f"{PHONE}/{item.path}"),

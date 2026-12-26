@@ -37,6 +37,7 @@ DUMPS = {
       screen=30.0 cpu=30.0
     UID 1000: 30.0 bg: 30.0
     UID u150a201: 55.5 bg: 55.5
+    UID 15010201: 55.5 bg: 55.5
     UID u150ai1: 55.5 bg: 55.5
     UID u0a202: 2.0e-03 bg: 2.0e-03
     UID u0ai7: 1.5
@@ -61,6 +62,7 @@ DUMPS = {
     *ACTIVE* +5ms 900 wakes 900 alarms, last -1m2s:
       *walarm*:com.example.secret/.Wake
   u150a201:com.example.secret +5ms running, 900 wakeups:
+  15010201:com.example.secret +5ms running, 900 wakeups:
   u0a202:com.example.game +5ms running, 0 wakeups:
 """,
     "dumpsys deviceidle": """  Settings:
@@ -127,6 +129,13 @@ def app_ops(name, chat="foreground", game="ignore", own="allow"):
         null=[
           Access: [bg-s] 2026-12-20 02:00:00.000 (-1h) duration=+1s
         ]
+  Uid 15010201:
+      {name}: mode=allow
+    Package com.example.secret:
+      {name} (allow):
+        null=[
+          Access: [bg-s] 2026-12-20 02:00:00.000 (-1h) duration=+1s
+        ]
   Uid u0a202:
       {name}: mode={game}
     Package com.example.game:
@@ -159,8 +168,12 @@ esac
 file="$FAKE/dumps/$(printf '%s' "$name $*" | tr -c 'A-Za-z0-9' _)"
 [ -e "$file" ] || { echo "Can't find service: $1"; exit 1; }
 cat "$file"
+[ ! -e "$file.complains" ] || cat "$file.complains" >&2
 [ ! -e "$file.fails" ]
 """
+
+
+STARTS = next(command for command in DUMPS if command.startswith("cmd package query-receivers"))
 
 
 class FakePhone:
@@ -184,9 +197,10 @@ class FakePhone:
         os.chmod(path, mode)
         return path
 
-    def answer(self, command, output, fails=False):
+    def answer(self, command, output, fails=False, complaint=""):
         name = "dumps/" + re.sub(r"[^A-Za-z0-9]", "_", command)
         self.write(name, output)
+        self.write(name + ".complains", complaint)
         if fails:
             self.write(name + ".fails", "")
 
@@ -301,6 +315,8 @@ class Reading(ToolkitTest):
                 ("waking", "dumpsys alarm", "1000:android +5ms", "1000:android"),
                 ("sleep", "dumpsys deviceidle", "deep-idle: -4h30m0s0ms", "deep-idle; -4h30m0s0ms"),
                 ("sleep", "dumpsys deviceidle", "deep-idle: -4h", "napping: -4h"),
+                ("startup", STARTS, "    com.example.system/.Boot", "    com.example.system component=.Boot"),
+                ("startup", STARTS, DUMPS[STARTS].partition("\n")[2], ""),
                 ("privacy", "dumpsys appops --op CAMERA", "Uid u0a202", "Uid u0x202")):
             with self.subTest(broken), self.assertRaisesRegex(phone.PhoneError, "doesn't know"):
                 self.assertIn(line, DUMPS[command])
@@ -378,6 +394,18 @@ class Reading(ToolkitTest):
             self.phone.answer(command, DUMPS[command], fails=True)
             with self.subTest(name), self.assertRaises(phone.PhoneError):
                 phone.read("phone:1", name)
+
+    def test_a_read_that_complains_or_says_nothing_is_an_error_even_when_it_ends_well(self):
+        for command in ("settings --user 0 get secure enabled_accessibility_services",
+                        "settings --user 0 get secure enabled_notification_listeners",
+                        "getprop ro.build.version.security_patch"):
+            for output, complaint in (("", "Permission Denial: reading\n"), ("null\n", "cmd: Failure\n"), ("", "")):
+                with self.subTest(command, output=output, complaint=complaint):
+                    self.phone.answer(command, output, complaint=complaint)
+                    with self.assertRaisesRegex(phone.PhoneError, "did not allow or could not finish"):
+                        look.run("security", TODAY)
+            self.phone.answer(command, DUMPS[command])
+        self.show("security")
 
     def test_refused_empty_or_unknown_output_is_an_error_not_a_result(self):
         reads = {"health": ["dumpsys battery"],

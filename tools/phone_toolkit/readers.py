@@ -177,9 +177,11 @@ def heat(text):
 
 def boot(text, user_apps):
     """User-installed apps that ask Android to start them after a restart, and how many others do."""
-    if not re.search(r"^\d+ receivers? found:", text, re.M) and "No receivers found" not in text:
+    count = re.search(r"^(\d+) receivers? found:", text, re.M)
+    names = re.findall(r"^\s+([A-Za-z0-9_.]+)/[A-Za-z0-9_.$]+\s*$", text, re.M)
+    if int(count[1]) != len(names) if count else "No receivers found" not in text:
         raise Unreadable("start-up list")
-    asked = set(re.findall(r"^\s+([A-Za-z0-9_.]+)/[A-Za-z0-9_.$]+\s*$", text, re.M))
+    asked = set(names)
     return {"apps": sorted(asked & set(user_apps)), "system": len(asked - set(user_apps))}
 
 

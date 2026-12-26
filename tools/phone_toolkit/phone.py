@@ -23,18 +23,22 @@ def _filtered(dump, awk):
     return f"set -o pipefail; {dump} | awk {awk}"
 
 
+# True in awk when the uid in a line's second word is the main user's.
+MAIN_USER = "$2 !~ /^u[1-9]/ && $2 !~ /^[1-9][0-9][0-9][0-9][0-9][0-9]/"
+
 # Every read the toolkit can make. Never `batterystats --checkin`: it hands over an old finished record and
 # deletes it from the phone.
 READS = {
     "battery": "dumpsys battery",
     "drain": _filtered("dumpsys batterystats --usage",
-                       r"""'/^    UID /{apps=1; if ($2 !~ /^u[1-9]/) print; next}"""
+                       r"""'/^    UID /{apps=1; if (""" + MAIN_USER + r""") print; next}"""
                        r""" /\(on battery/{detail=1} !apps && !detail{print}'"""),
     "counters": _filtered("dumpsys batterystats -c --charged",
                           """-F, '$4=="bt" || ($4=="awl" && $2<100000)'"""),
     "alarms": _filtered("dumpsys alarm",
                         r"""'/Runtime uptime/{print} /Alarm Stats:/{on=1; print}"""
-                        r""" on && /wakeups:$/ && !/^ *(\*ACTIVE\* )?u[1-9]/{print}'"""),
+                        r""" on && /wakeups:$/ && !/^ *(\*ACTIVE\* )?u[1-9]/"""
+                        r""" && !/^ *(\*ACTIVE\* )?[1-9][0-9][0-9][0-9][0-9][0-9]/{print}'"""),
     "sleep": _filtered("dumpsys deviceidle", "'/^  Settings:/{print} /^(  [^ ].*)?$/{on = /Idling history:/} on{print}'"),
     "heat": "dumpsys thermalservice",
     "boot": "cmd package query-receivers --user 0 --brief -a android.intent.action.BOOT_COMPLETED",
@@ -44,7 +48,8 @@ READS = {
     "screen_readers": "settings --user 0 get secure enabled_accessibility_services",
     "notification_readers": "settings --user 0 get secure enabled_notification_listeners",
     **{f"ops_{name}": _filtered(f"dumpsys appops --op {name}",
-                                "'/^AppOps Service state/{print} /^ ? ?[^ ]/{on = (/^  Uid / && $2 !~ /^u[1-9]/)} on{print}'")
+                                "'/^AppOps Service state/{print} /^ ? ?[^ ]/{on = (/^  Uid / && "
+                                f"{MAIN_USER})}} on{{print}}'")
        for name in PERMISSIONS},
 }
 
@@ -127,7 +132,8 @@ def read(serial, name):
     """Runs one read from READS and returns its text. A failed read raises; it never looks like 'nothing found'."""
     result = _shell(serial, READS[name])
     text = result.stdout.decode("utf-8", "replace").replace("\r\n", "\n")
-    if result.returncode != 0 or re.search(r"^(Error|Security exception|Permission Denial|Can't find service)",
-                                           text[:400], re.M):
+    # None of these reads is ever silent or prints to stderr when it works, not even one that finds nothing.
+    if result.returncode != 0 or result.stderr.strip() or not text or re.search(
+            r"^(Error|Security exception|Permission Denial|Can't find service)", text[:400], re.M):
         raise PhoneError("The phone did not allow or could not finish this reading.")
     return text

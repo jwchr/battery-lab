@@ -31,11 +31,15 @@ def app(package):
 
 
 def owner(uid, by_uid):
-    """The same for a uid, given {uid: [packages]}. Apps can share a uid; then the others are counted."""
+    """The same for a uid, given {uid: [packages]}. Apps that share a uid are named together, three at most."""
     if uid in SYSTEM:
         return SYSTEM[uid], ""
     packages = sorted(by_uid.get(uid, []), key=lambda p: (p not in KNOWN, len(p)))
     if not packages:
-        return (f"Android part {uid}" if uid < 10_000 else "An app that was removed"), ""
-    name, package = app(packages[0])
-    return name, package + (f" and {len(packages) - 1} more" if len(packages) > 1 else "")
+        # Android's ranges for ad code (20000 up) and for processes it walls off (90000 up). Neither is an app.
+        apart = 20_000 <= uid < 30_000 or uid >= 90_000
+        return (f"Android part {uid}" if uid < 10_000 else
+                "Part of an app, run separately" if apart else "An app that was removed"), ""
+    shown, more = packages[:3], len(packages) - 3
+    return (", ".join(app(p)[0] for p in shown) + (f" and {more} more" if more > 0 else ""),
+            ", ".join(p for p in shown if p in KNOWN))

@@ -34,8 +34,8 @@ READS = {
                           """-F, '$4=="bt" || ($4=="awl" && $2<100000)'"""),
     "alarms": _filtered("dumpsys alarm",
                         r"""'/Runtime uptime/{print} /Alarm Stats:/{on=1; print}"""
-                        r""" on && /wakeups:$/ && $1 !~ /^u[1-9]/{print}'"""),
-    "sleep": _filtered("dumpsys deviceidle", "'/Idling history:/{on=1} /^$/{on=0} on{print}'"),
+                        r""" on && /wakeups:$/ && !/^ *(\*ACTIVE\* )?u[1-9]/{print}'"""),
+    "sleep": _filtered("dumpsys deviceidle", "'/^  Settings:/{print} /^(  [^ ].*)?$/{on = /Idling history:/} on{print}'"),
     "heat": "dumpsys thermalservice",
     "boot": "cmd package query-receivers --user 0 --brief -a android.intent.action.BOOT_COMPLETED",
     "user_apps": "pm list packages --user 0 -3 -U",
@@ -44,7 +44,8 @@ READS = {
     "screen_readers": "settings --user 0 get secure enabled_accessibility_services",
     "notification_readers": "settings --user 0 get secure enabled_notification_listeners",
     **{f"ops_{name}": _filtered(f"dumpsys appops --op {name}",
-                                "'/^  Uid /{skip = ($2 ~ /^u[1-9]/)} !skip'") for name in PERMISSIONS},
+                                "'/^AppOps Service state/{print} /^ ? ?[^ ]/{on = (/^  Uid / && $2 !~ /^u[1-9]/)} on{print}'")
+       for name in PERMISSIONS},
 }
 
 # Asked of every connected device, to pick the phone.
@@ -107,7 +108,7 @@ def find():
         if state != "device":
             continue
         # One line per value, so a missing one can't shift the others.
-        facts = _shell(serial, IDENTIFY, timeout=20).stdout.decode("utf-8", "replace")
+        facts = _shell(serial, IDENTIFY, timeout=20).stdout.decode("utf-8", "replace").replace("\r\n", "\n")
         values = dict(line.split("=", 1) for line in facts.split("\n") if "=" in line)
         if (values.get("history") == "yes" and values.get("qemu") != "1"
                 and "watch" not in values.get("kind", "").split(",")):

@@ -148,8 +148,8 @@ REASONS = {"screen": "Screen turned on", "unlocked": "Phone unlocked", "charging
 
 def sleep(read, today):
     slept = readers.sleep(read("sleep"))
-    if not slept["hours"]:
-        return summary("The phone has no sleep history yet.") + note("It starts again each time the phone restarts.")
+    if slept is None:
+        return summary("The phone gave no sleep history.") + note("It has none until it first sleeps after a restart.")
     total = slept["light_ms"] + slept["deep_ms"]
     covered = slept["hours"] * 3_600_000
     return (summary(f"Asleep {span(total)} of the last {span(covered)} ({total / covered * 100:.0f}%)."

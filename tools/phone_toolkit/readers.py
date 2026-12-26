@@ -18,6 +18,8 @@ UNITS = {"d": 86_400_000, "h": 3_600_000, "m": 60_000, "s": 1_000, "ms": 1}
 def duration_ms(text):
     """'-7h58m21s382ms' or '+6s39ms' as milliseconds, sign dropped."""
     body = text.lstrip("+-")
+    if body == "0":  # The one duration Android prints without a unit.
+        return 0
     parts = re.findall(r"(\d+)(ms|d|h|m|s)", body)
     if not parts or "".join(n + u for n, u in parts) != body:
         raise Unreadable(f"duration {text[:20]!r}")
@@ -66,15 +68,17 @@ def health(text):
 
 def drain(text):
     """Android's estimate of power used per app and per part since it last restarted its battery count."""
-    total = re.search(r"Computed drain: ([\d.]+), actual drain: ([\d.]+)", text)
-    if not total:
+    total = re.search(r"Computed drain: ([\d.]+),", text)
+    lines = re.findall(r"^    UID .*", text, re.M)
+    try:
+        apps = [(uid_number(uid), float(mah))
+                for uid, mah in re.findall(r"^    UID (\S+): ([\d.eE+-]+)(?!\S)", text, re.M)]
+        parts = [(name, float(mah)) for name, mah in re.findall(r"^      ([a-z_]+): (\S+) apps:", text, re.M)]
+    except ValueError:
+        raise Unreadable("battery use") from None
+    if not total or not parts or len(apps) != len(lines):
         raise Unreadable("battery use")
-    apps = [(uid_number(uid), float(mah))
-            for uid, mah in re.findall(r"^    UID (\S+): ([\d.E-]+)", text, re.M)]
-    parts = [(name, float(mah)) for name, mah in re.findall(r"^      ([a-z_]+): ([\d.E-]+) apps:", text, re.M)]
-    if any(uid is None for uid, _ in apps) or not parts:
-        raise Unreadable("battery use")
-    return {"total_mah": float(total[1]), "actual_mah": float(total[2]),
+    return {"total_mah": float(total[1]),
             "apps": sorted(((uid, mah) for uid, mah in apps if main_user(uid)), key=lambda a: -a[1]),
             "parts": sorted(parts, key=lambda p: -p[1])}
 
@@ -102,9 +106,12 @@ def alarms(text):
     if not up or not found:
         raise Unreadable("alarms")
     counts = collections.Counter()
-    for uid, package, wakeups in re.findall(r"^  (\S+?):(\S+) \S+ running, (\d+) wakeups:", stats, re.M):
-        if uid_number(uid) is not None and main_user(uid_number(uid)):
-            counts[package] += int(wakeups)
+    for line in re.findall(r"^.* wakeups:$", stats, re.M):
+        match = re.fullmatch(r"  (?:\*ACTIVE\* )?(\S+?):(\S+) \S+ running, (\d+) wakeups:", line)
+        if not match:
+            raise Unreadable("alarms")
+        if main_user(uid_number(match[1])):
+            counts[match[2]] += int(match[3])
     if not counts:
         raise Unreadable("alarms")
     return {"hours": duration_ms(up[1]) / 3_600_000,
@@ -112,31 +119,30 @@ def alarms(text):
 
 
 def uid_number(text):
-    """'1000' or 'u0a367' as a number; None for a form this tool doesn't know."""
+    """'1000' or 'u0a367' as a number. The bases are Android's own (UserHandle.formatUid)."""
     if text.isdigit():
         return int(text)
-    match = re.fullmatch(r"u(\d+)([ais])(\d+)", text)
+    match = re.fullmatch(r"u(\d+)(ai|a|i|s)(\d+)", text)
     if not match:
-        return None
-    base = {"a": 10_000, "i": 99_000, "s": 0}[match[2]]
+        raise Unreadable("app number")
+    base = {"a": 10_000, "ai": 90_000, "i": 99_000, "s": 0}[match[2]]
     return int(match[1]) * 100_000 + base + int(match[3])
 
 
 def sleep(text):
-    """How long the phone slept in the part of the day its history still covers."""
+    """How long the phone slept in the part of the day its history still covers. None if it gave no history:
+    Android prints that heading only once there is something under it."""
     _, found, history = text.partition("Idling history:")
-    if not found:
-        raise Unreadable("sleep")
+    if not found and text.startswith("  Settings:"):
+        return None
     steps = []
-    for line in history.splitlines()[1:]:
-        match = re.fullmatch(r"\s+([a-z-]+): (-\S+)(?: \((.*)\))?", line)
+    for line in history.rstrip().splitlines()[1:]:
+        match = re.fullmatch(r"\s+([a-z-]+): (-\S+|0)(?: \((.*)\))?", line)
         if not match:
-            break
+            raise Unreadable("sleep")
         steps.append((match[1], duration_ms(match[2]), match[3]))
-    if any(a[1] < b[1] for a, b in zip(steps, steps[1:])):
+    if not steps or any(a[1] < b[1] for a, b in zip(steps, steps[1:])):
         raise Unreadable("sleep")
-    if not steps:
-        return {"hours": 0, "light_ms": 0, "deep_ms": 0, "awake_ms": 0, "longest_ms": 0, "interruptions": []}
     spent, longest, run = collections.Counter(), 0, 0
     for (state, start, _), end in zip(steps, [s[1] for s in steps[1:]] + [0]):
         # Maintenance is a short check-in between two sleeps, so it counts as neither.
@@ -197,7 +203,7 @@ def app_op(text, uids):
             uid, package = uid_number(match[1]), None
         elif match := re.fullmatch(r"    Package (\S+):", line):
             package = match[1]
-        elif uid is None or not main_user(uid):
+        elif uid is None or not main_user(uid):  # None: still above the first uid.
             continue
         elif package is None and (match := re.match(r"      [A-Z_]+: mode=([a-z]+)", line)):
             uid_rule[uid] = match[1]
@@ -232,9 +238,9 @@ def wider(first, second):
 
 def security_patch(text):
     try:
-        return datetime.date.fromisoformat(text.strip())
+        return datetime.date.fromisoformat(text.strip()) if text.strip() else None
     except ValueError:
-        return None
+        raise Unreadable("security update date") from None
 
 
 def components(text):
@@ -242,7 +248,7 @@ def components(text):
     text = text.strip()
     if text in ("", "null"):
         return []
-    names = [item.split("/")[0] for item in text.split(":") if item]
-    if not all(re.fullmatch(r"[A-Za-z0-9_.]+", name) for name in names):
+    items = [re.fullmatch(r"([A-Za-z0-9_.]+)/[A-Za-z0-9_.$]+", item) for item in text.split(":") if item]
+    if not all(items):
         raise Unreadable("list of apps")
-    return sorted(set(names))
+    return sorted({item[1] for item in items})

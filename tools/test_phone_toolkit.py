@@ -37,7 +37,10 @@ DUMPS = {
       screen=30.0 cpu=30.0
     UID 1000: 30.0 bg: 30.0
     UID u150a201: 55.5 bg: 55.5
-    UID u0a202: 0.00200 bg: 0.00200
+    UID u150ai1: 55.5 bg: 55.5
+    UID u0a202: 2.0e-03 bg: 2.0e-03
+    UID u0ai7: 1.5
+    UID u0a900: 0.5
 """,
     "dumpsys batterystats -c --charged": """9,0,i,vers,36,1,x,y
 9,h,0,+r,wr=1
@@ -53,7 +56,10 @@ DUMPS = {
   Alarm Stats:
   u0a201:com.example.chat +1s2ms running, 50 wakeups:
     +1s2ms 50 wakes 50 alarms, last -1m2s:
-  1000:android +5ms running, 10 wakeups:
+  *ACTIVE* 1000:android +5ms running, 10 wakeups:
+  *ACTIVE* u150s1000:com.example.secret +5ms running, 900 wakeups:
+    *ACTIVE* +5ms 900 wakes 900 alarms, last -1m2s:
+      *walarm*:com.example.secret/.Wake
   u150a201:com.example.secret +5ms running, 900 wakeups:
   u0a202:com.example.game +5ms running, 0 wakeups:
 """,
@@ -65,7 +71,7 @@ DUMPS = {
     light-maint: -5h0m0s0ms
       deep-idle: -4h30m0s0ms
          normal: -1h0m0s0ms (screen)
-
+     light-idle: 0
   Whitelist system apps:
     com.example.chat
 """,
@@ -100,6 +106,10 @@ def app_ops(name, chat="foreground", game="ignore", own="allow"):
     return f"""AppOps Service state:
   Settings:
     top_state_settle_time=+5s0ms
+
+  Profile owners:
+    User #150: u150a140
+
   Uid u0a201:
     state=cch
       {name}: mode={chat}
@@ -235,6 +245,7 @@ class Finding(ToolkitTest):
     def test_the_phone_is_picked_not_the_watch_or_an_emulator(self):
         self.phone.connect("watch:1", "W", kind="nosdcard,watch")
         self.phone.connect("emulator-1", "E", qemu="1")
+        self.phone.connect("emulator-2", "E2", qemu="1\r")  # Some connections end lines the Windows way.
         self.phone.connect("other:1", "O", history=False)
         self.phone.connect("phone:1", "P")
         self.assertEqual("phone:1", phone.find())
@@ -278,8 +289,24 @@ class Reading(ToolkitTest):
     def test_drain(self):
         page = self.assertShows("drain", "About 200 mAh used over 10 h 0 min", "com.example.chat | 60.0 mAh | 30%",
                                 "Android system | 30.0 mAh | 15%", "Always-on display | 20.5 mAh | 10%",
-                                "Screen | 90.0 mAh | 45%")
+                                "Screen | 90.0 mAh | 45%", "Part of an app, run separately | 1.5 mAh",
+                                "An app that was removed | 0.5 mAh")
         self.assertNotIn("short time", page)
+
+    def test_a_line_that_cannot_be_read_stops_the_tool_instead_of_being_left_out(self):
+        for tool, command, line, broken in (
+                ("drain", "dumpsys batterystats --usage", "UID 1000: 30.0", "UID 1000: 30,0"),
+                ("drain", "dumpsys batterystats --usage", "UID 1000: 30.0", "UID 1000: 3-0"),
+                ("drain", "dumpsys batterystats --usage", "UID 1000: 30.0", "UID x9: 30.0"),
+                ("waking", "dumpsys alarm", "1000:android +5ms", "1000:android"),
+                ("sleep", "dumpsys deviceidle", "deep-idle: -4h30m0s0ms", "deep-idle; -4h30m0s0ms"),
+                ("sleep", "dumpsys deviceidle", "deep-idle: -4h", "napping: -4h"),
+                ("privacy", "dumpsys appops --op CAMERA", "Uid u0a202", "Uid u0x202")):
+            with self.subTest(broken), self.assertRaisesRegex(phone.PhoneError, "doesn't know"):
+                self.assertIn(line, DUMPS[command])
+                self.phone.answer(command, DUMPS[command].replace(line, broken))
+                look.run(tool, TODAY)
+            self.phone.answer(command, DUMPS[command])
 
     def test_waking(self):
         page = self.assertShows("waking", "60 times in the 10 h 0 min", "com.example.chat | 50 | 5.0",
@@ -292,8 +319,11 @@ class Reading(ToolkitTest):
                          "Longest stretch without being woken | 6 h 0 min", "Screen turned on | 1")
 
     def test_no_sleep_history_yet_is_not_shown_as_no_sleep(self):
-        self.phone.answer("dumpsys deviceidle", "  Idling history:\n\n")
-        self.assertShows("sleep", "no sleep history yet")
+        self.phone.answer("dumpsys deviceidle", "  Settings:\n    idle_to=+1h0m0s0ms\n  Whitelist system apps:\n")
+        self.assertShows("sleep", "gave no sleep history")
+        self.phone.answer("dumpsys deviceidle", "  Settings:\n  Idling history:\n\n")
+        with self.assertRaises(phone.PhoneError):
+            look.run("sleep", TODAY)
 
     def test_heat_uses_current_values_and_skips_empty_sensors(self):
         page = self.assertShows("heat", "Slightly warm", "Processor | 104°F", "Battery | 86°F")
@@ -325,6 +355,16 @@ class Reading(ToolkitTest):
                          "com.example.system")
         self.phone.answer("getprop ro.build.version.security_patch", "2026-08-01\n")
         self.assertShows("security", "more than three months old")
+        self.phone.answer("getprop ro.build.version.security_patch", "\n")
+        self.assertShows("security", "did not give its security update date")
+
+    def test_security_answers_in_an_unknown_form_are_errors(self):
+        for command in (c for c in DUMPS if c.startswith(("settings", "getprop"))):
+            for output in ("Something new\n", "com.example.chat\n", "com.example.chat/.A:junk\n"):
+                with self.subTest(command=command, output=output), self.assertRaises(phone.PhoneError):
+                    self.phone.answer(command, output)
+                    look.run("security", TODAY)
+            self.phone.answer(command, DUMPS[command])
 
     def test_other_profiles_are_dropped_on_the_phone(self):
         for name in phone.READS:
@@ -361,16 +401,33 @@ class Reading(ToolkitTest):
         self.assertIn("&lt;script&gt;", page)
         self.assertNotIn("<script", page)
 
+    @staticmethod
+    def only_reads(command):
+        """True for a whole command that is one known report, alone or through one awk filter that only prints."""
+        dump = (r"dumpsys (battery|batterystats --usage|batterystats -c --charged|alarm|deviceidle|thermalservice|"
+                r"appops --op [A-Z_]+)")
+        plain = (r"pm list packages --user 0( -3)? -U|getprop [a-z_.]+|settings --user 0 get secure \w+|"
+                 r"cmd package query-receivers --user 0 --brief -a [A-Za-z_.]+")
+        match = re.fullmatch(rf"{dump}|{plain}|set -o pipefail; {dump} \| awk (-F, )?'(?P<filter>[^']*)'", command)
+        return bool(match) and not re.search(r"system|getline|close|>|(?<!\|)\|(?!\|)", match["filter"] or "")
+
     def test_only_the_fixed_reads_are_sent_and_none_can_change_the_phone(self):
         for tool in look.TOOLS:
             look.run(tool, TODAY)
         sent = {line.split(" shell ", 1)[1] for line in self.phone.log().splitlines() if " shell " in line}
         self.assertEqual({phone.IDENTIFY, *phone.READS.values()}, sent)
-        starts = re.compile(r"(set -o pipefail; )?(dumpsys \w+|pm list packages|cmd package query-receivers|"
-                            r"getprop \S+$|settings --user 0 get secure \w+$)")
         for command in phone.READS.values():
-            self.assertRegex(command, starts)
-            self.assertNotRegex(command, r"--reset|--write|--checkin|>")
+            self.assertTrue(self.only_reads(command), command)
+        for command in ("dumpsys battery; reboot", "dumpsys battery && reboot", "dumpsys battery reset",
+                        "dumpsys batterystats --reset", "dumpsys batterystats --checkin", "dumpsys deviceidle force-idle",
+                        "dumpsys battery $(reboot)", "dumpsys battery `reboot`", "dumpsys battery > /sdcard/x",
+                        "pm list packages --user 0 -U\nreboot", "settings --user 0 put secure a b", "pm clear a",
+                        "set -o pipefail; dumpsys alarm | awk '{system(\"reboot\")}'",
+                        "set -o pipefail; dumpsys alarm | awk '{print | \"sh\"}'",
+                        "set -o pipefail; dumpsys alarm | awk '{print > \"/sdcard/x\"}'",
+                        "set -o pipefail; dumpsys alarm | awk '{print}' | sh",
+                        "set -o pipefail; dumpsys alarm | awk '{print}'; reboot"):
+            self.assertFalse(self.only_reads(command), command)
         with self.assertRaises(KeyError):
             phone.read("phone:1", "dumpsys battery")
 
@@ -396,9 +453,18 @@ class Rules(unittest.TestCase):
 
     def test_names(self):
         self.assertEqual(("Gmail", "com.google.android.gm"), names.app("com.google.android.gm"))
-        self.assertEqual(("com.example.a", "com.example.a and 1 more"),
+        self.assertEqual(("com.example.a, com.example.bb", ""),
                          names.owner(10300, {10300: ["com.example.bb", "com.example.a"]}))
+        self.assertEqual(("Gmail, com.example.a, com.example.bb and 1 more", "com.google.android.gm"),
+                         names.owner(10300, {10300: ["com.example.bb", "com.example.a", "com.google.android.gm",
+                                                     "com.example.ccc"]}))
         self.assertEqual("An app that was removed", names.owner(10999, {})[0])
+        for uid in (20201, 90007, 99001):
+            self.assertEqual("Part of an app, run separately", names.owner(uid, {})[0])
+
+    def test_uid_forms_are_androids_own(self):
+        for text, uid in (("1000", 1000), ("u0a367", 10367), ("u0ai7", 90007), ("u0i3", 99003), ("u150s1000", 15001000)):
+            self.assertEqual(uid, readers.uid_number(text))
 
 
 class Page(ToolkitTest):

@@ -28,8 +28,10 @@ helper app, `pm grant`, revoking permissions, `batterystats --reset` (it erases 
 
 ## Where it lives
 - One address for everything: `tools/mac_dashboard.py` gets a "Phone Toolkit" page next to the
-  battery page. The code is in `tools/phone_toolkit/`: `phone.py` (adb), `readers.py` (1 to 8),
-  `changes.py` (9, 10), `photos.py` (11), `history.py` (12). Python standard library only.
+  battery page. That older page has its own adb calls, without `-s` or the checks below. They move
+  to `phone.py` with tool 12, so there is one way to reach the phone. The code is in
+  `tools/phone_toolkit/`: `phone.py` (adb), `readers.py` (1 to 8), `changes.py` (9, 10), `photos.py`
+  (11), `history.py` (12). Python standard library only.
 - The page has three groups, each on its own screen: Look, Change, Back up. Every reading says in
   plain words what it means, when it was read, and "not available" when the phone gave nothing.
 - The server listens on 127.0.0.1 only, as today. Pages load nothing from outside.
@@ -45,12 +47,15 @@ helper app, `pm grant`, revoking permissions, `batterystats --reset` (it erases 
    (cable and Wi-Fi) counts once.
 4. Only the main user. Commands that accept `--user 0` use it. `batterystats`, `alarm` and `appops`
    have no user option, so a fixed filter runs on the phone itself, in the same command, and drops
-   every record whose uid belongs to another user (100000 and up, printed as `u150a12`, `u150s1000`
-   or `u150i3`) and every line the tool doesn't need. Where a record is a block under a uid heading
-   (`appops`), the whole block is dropped, not just the heading. `pipefail` is set, so a failed
-   `dumpsys` is not hidden by the filter. Records of a Secure Folder or work profile never reach the
-   Mac. Tried on Jeff's phone on Dec 26, 2026: its own `awk` does this and a failed read still shows
-   as failed.
+   every record whose uid belongs to another user: a plain number from 100000 up, or any `u` form
+   that doesn't start with `u0` (`u150a12`, `u150s1000`, `u150i3`, `u150ai3`), also after the word
+   `*ACTIVE*`. The filter lets through only the lines the tool needs, so a line it doesn't know is
+   dropped. Lines under a uid heading can name an app without its uid. So for `appops` the whole
+   block goes with its heading, and for `alarm` only the headings pass, never the lines under them.
+   A test feeds each filter another user's records, those lines included. `pipefail` is set, so a
+   failed `dumpsys` is not hidden by the filter. Records of a Secure Folder or work profile never
+   reach the Mac. Tried on Jeff's phone on Dec 26, 2026: its own `awk` does this and a failed read
+   still shows as failed.
 5. Reads happen when a page button is pressed. Nothing polls the phone, so the tool does not add to
    the battery drain it measures. The one timed job is tool 12.
 6. Every command has a time limit. A failure is shown as a failure, never as "none found".
@@ -96,8 +101,11 @@ helper app, `pm grant`, revoking permissions, `batterystats --reset` (it erases 
   and Samsung's apps even when they count as user-installed: names starting with `com.samsung.`,
   `com.sec.`, `com.osp.`, `com.knox.`, `com.wssyncmldm` or `com.ws.`, and any name containing
   `samsung`. It reads both the uid setting and the package setting. An app already stopped by either
-  one is shown as such, with no undo entry. Undo sets the recorded mode for this one permission
-  (`default` if that is what it was), never `appops reset`, which would wipe the app's other settings.
+  one is shown as such, with no undo entry. The tool writes the package setting, which Android
+  ignores when the uid setting is anything but the default. For such an app (uid setting `allow`,
+  for example) it writes nothing and says to change it in the phone's Settings. Undo sets the
+  recorded mode for this one permission (`default` if that is what it was), never `appops reset`,
+  which would wipe the app's other settings.
 - Tool 10 offers Off, Fast (0.5) and Normal (1), and shows all three current values first, since a
   phone may already be at the fastest setting. They are changed and undone as one item, but recorded
   one by one. A value that was not set is put back with `settings delete`. Values are compared as
@@ -146,7 +154,9 @@ helper app, `pm grant`, revoking permissions, `batterystats --reset` (it erases 
   read. Then a second copy is opened so the `-wal` is applied, and must show `integrity_check` = ok,
   the expected tables, and at least as many readings as the last good backup. Only then does the
   folder get its final name. The page shows the time of the newest reading beside the backup's age.
-- A smaller row count is kept but marked "check me", never treated as the newest good backup.
+- A smaller row count is kept but marked "check me", never treated as the newest good backup. The job
+  keeps at most one of these a day, then waits for tomorrow, so a phone that lost its history can't
+  fill the Mac with copies.
 - Old backups are never deleted by the tool. The page shows the last good backup, the total size,
   and a warning when the last good one is older than three days.
 - The job is one file in `~/Library/LaunchAgents`, with an install and a remove command.
@@ -161,12 +171,12 @@ Error text shown on the page is escaped and never includes the phone's address o
 ## Tests
 Made-up fixtures for every reader, including empty, cut-off, refused and unknown-format output. A
 fake adb for the changes and backups: value not taken, undo of "not set", connection lost mid-file,
-wrong hash, name collision, case-only collision, hostile file name, full disk, protected package,
-two devices, an emulator with Battery Lab on it, a block of another user's records, a failed
-`dumpsys` behind the filter, a cut-off `-wal`, a second photo run after a name collision, two
-confirms at once, and a request with no `Origin`. Each safety test is shown to fail with the
-protection removed. On the phone: 1 to 8, 11 and 12 are tried read only. 9 and 10 are tried only by
-Jeff's own press.
+wrong hash, name collision, case-only collision, hostile file name, full disk, protected package, an
+app whose uid setting overrides the package one, two devices, an emulator with Battery Lab on it, a
+block of another user's records, a failed `dumpsys` behind the filter, a cut-off `-wal`, a second
+photo run after a name collision, two confirms at once, and a request with no `Origin`. Each safety
+test is shown to fail with the protection removed. On the phone: 1 to 8, 11 and 12 are tried read
+only. 9 and 10 are tried only by Jeff's own press.
 
 `tools/quiet-check.sh` runs these tests too, since the GitHub check does not run for `tools/`.
 
@@ -178,9 +188,8 @@ Jeff's own press.
 5. Changes with undo (9, 10).
 
 ## Known unknowns
-- Whether macOS lets an adb server started by `launchd` reach the home network. Today's server was
-  not started that way. If it can't, the job only uses a server that is already running, and the
-  page says so when none is.
+- How often an adb server is already running when the hourly job looks. The job never starts one
+  (rule 7), so with none running it makes no backup, and the page's three-day warning shows it.
 - Whether the phone reconnects by itself after a restart of the phone or the Mac.
 - How often Samsung puts back a background setting that tool 9 changed.
 

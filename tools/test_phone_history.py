@@ -16,6 +16,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_phone_toolkit as base  # noqa: E402
 from phone_toolkit import history, phone  # noqa: E402
 
+history.ROOT = history.SUPPORT = history.TURN = "/nowhere/history"  # Never the real ones, even after a test.
+
 NOW = datetime.datetime(2026, 12, 20, 15, 4, 5)
 NAME = "phone-db-20261220-150405"
 
@@ -186,7 +188,8 @@ class Backup(HistoryTest):
 
     def test_checksums_can_be_checked_without_this_tool(self):
         folder = history.backup(NOW)[0]
-        subprocess.run(["/usr/bin/shasum", "-a", "256", "-c", history.SUMS], cwd=folder, check=True, capture_output=True)
+        tool = ["sha256sum"] if shutil.which("sha256sum") else ["shasum", "-a", "256"]
+        subprocess.run([*tool, "-c", history.SUMS], cwd=folder, check=True, capture_output=True)
         self.assertEqual(0o600, os.stat(os.path.join(folder, history.SUMS)).st_mode & 0o777)
 
     def test_a_backup_made_by_hand_has_no_checksums_and_still_counts(self):
@@ -198,9 +201,9 @@ class Backup(HistoryTest):
 
     def test_looking_at_backups_does_not_change_them(self):
         folder = history.backup(NOW)[0]
-        before = {name: history._digest(os.path.join(folder, name)) for name in os.listdir(folder)}
+        before = {name: history.digest(os.path.join(folder, name)) for name in os.listdir(folder)}
         history.latest()
-        self.assertEqual(before, {name: history._digest(os.path.join(folder, name)) for name in os.listdir(folder)})
+        self.assertEqual(before, {name: history.digest(os.path.join(folder, name)) for name in os.listdir(folder)})
 
     def test_full_disk(self):
         with mock.patch.object(history.shutil, "disk_usage", return_value=mock.Mock(free=history.KEEP_FREE)):
@@ -228,7 +231,7 @@ class Backup(HistoryTest):
         self.assertEqual(100, history.backup(NOW)[1]["readings"])
 
     def test_two_backups_at_once(self):
-        with history._turn():
+        with history.lock():
             self.assertNothingKept(history.Later, "already running")
         self.assertEqual("", self.phone.log())
 

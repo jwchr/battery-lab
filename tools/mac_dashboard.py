@@ -34,7 +34,7 @@ import time
 import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from phone_toolkit import history, look, phone  # noqa: E402  (this folder has to be on the path first)
+from phone_toolkit import history, look, phone, photos  # noqa: E402  (this folder has to be on the path first)
 
 HOST, PORT = "127.0.0.1", 8765
 ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
@@ -157,7 +157,7 @@ font-size:15px;margin-bottom:2px}.tools span{color:#5f6975}.summary{font-size:18
 .result table{font-size:14px;margin:20px 0 8px}.result caption,.result h3{text-align:left;font-weight:600;font-size:15px;
 margin:0;padding:0 0 6px}.result td,.result th{padding:8px 6px;vertical-align:top;overflow-wrap:break-word}
 .result tbody th{font-weight:400;overflow-wrap:anywhere}.result thead th{color:#5f6975;font-weight:500}.result small{display:block;color:#5f6975;
-font-size:12px}form{margin:16px 0 8px}button.btn{border:0;font:inherit;cursor:pointer}details{margin:8px 0}details summary{cursor:pointer;color:#24456b}.result .quiet,header .quiet{color:#5f6975;line-height:1.45}"""
+font-size:12px}form{margin:16px 0 8px}progress{width:100%;height:12px;accent-color:#24456b}button.btn{border:0;font:inherit;cursor:pointer}details{margin:8px 0}details summary{cursor:pointer;color:#24456b}.result .quiet,header .quiet{color:#5f6975;line-height:1.45}"""
 
 
 def stamp():
@@ -187,7 +187,8 @@ def toolkit_menu():
         f"<li><a href='/toolkit/{key}'><b>{html.escape(title)}</b><span>{html.escape(about)}</span></a></li>"
         for key, (title, about, _) in look.TOOLS.items()) + (
         "</ul><h2>Back up</h2><ul class=tools><li><a href='/toolkit/history'><b>Battery history</b>"
-        "<span>The copy of the Battery Lab history on this Mac</span></a></li></ul>")
+        "<span>The copy of the Battery Lab history on this Mac</span></a></li><li><a href='/toolkit/photos'>"
+        "<b>Photos</b><span>Copy the phone's photos to this Mac, full quality</span></a></li></ul>")
 
 
 TOKENS = collections.deque(maxlen=20)  # One per form shown; each works once.
@@ -201,10 +202,13 @@ def button(path, label):
             f"<button class=btn>{html.escape(label)}</button></form>")
 
 
+def told():
+    return "".join(f"<p class=summary>{html.escape(NOTICE.pop())}</p>" for _ in NOTICE[:1])
+
+
 def history_page():
     """The backups on this Mac. Reads the Mac only; the phone is read when the button is pressed."""
     last, odd = history.latest(), history.to_check()
-    told = "".join(f"<p class=summary>{html.escape(NOTICE.pop())}</p>" for _ in NOTICE[:1])
     if last is None:
         says, rows = "There is no backup on this Mac yet.", []
     else:
@@ -224,7 +228,7 @@ def history_page():
              ("Last automatic try", history.last_log() or "none yet")]
     if odd:
         rows.append(("Copies to check", f"{len(odd)} with fewer readings than the backup before"))
-    return (f"<div class=result>{told}{look.summary(says)}{look.table('Backups on this Mac', ['', ''], rows)}"
+    return (f"<div class=result>{told()}{look.summary(says)}{look.table('Backups on this Mac', ['', ''], rows)}"
             + button("/toolkit/history", "Back up now") + "<p class=quiet>Copies the history from the phone and checks "
             "the copy. Nothing on the phone is changed, and no backup is ever deleted or replaced.</p></div>"
             "<a class=btn href='/toolkit'>All tools</a>")
@@ -239,6 +243,76 @@ def history_press():
         return str(e)
     except (OSError, subprocess.SubprocessError) as e:  # a full disk, for example; the text could hold a path
         return f"The backup did not finish ({type(e).__name__}). Earlier backups were not touched."
+
+
+def count(number, word):
+    return f"{number:,} {word}{'' if number == 1 else 's'}"
+
+
+def size(items):
+    return f"{sum(item.size for item in items) / 1e9:.1f} GB"
+
+
+def photos_done(job):
+    """What the last copy did, with everything it left out."""
+    parts = [job.message or "The copy is finished.", f"Copied and checked {count(job.copied, 'new file')}."]
+    if job.already:
+        parts.append(f"{count(job.already, 'file')} {'was' if job.already == 1 else 'were'} already on the Mac.")
+    if job.failed:
+        parts.append(f"{count(job.failed, 'file')} could not be copied.")
+    if job.left_out:
+        parts.append(f"{count(job.left_out, 'video')} left out.")
+    if job.message:
+        parts.append("Finished files are kept. Start again to carry on with the rest.")
+    return " ".join(parts)
+
+
+def photos_page(copying):
+    job, end = photos.current, "<a class=btn href='/toolkit'>All tools</a>"
+    if copying:
+        done = job.copied + job.already + job.failed
+        rows = [("Copied", f"{job.copied:,}"), ("Already on the Mac", f"{job.already:,}"),
+                ("Could not be copied", f"{job.failed:,}")]
+        return (f"<div class=result>{told()}" + look.summary(
+            f"Copying: {done:,} of {job.total:,} files, {job.done_size / 1e9:.1f} of {job.total_size / 1e9:.1f} GB."
+            if job.total else "Getting the list from the phone.")
+            + (look.summary("Waiting for another chat to finish with the phone.") if job.waiting else "")
+            + f"<progress aria-label='Copied so far' {f'max={max(job.total_size, 1)} value={job.done_size}' if job.total else ''}></progress>"
+            + look.table("So far", ["", ""], rows) + button("/toolkit/photos/stop", "Stop") + "<p class=quiet>You can "
+            "leave this page. Keep the dashboard running and the phone on the home Wi-Fi.</p></div>" + end)
+    result = f"<div class=result>{told()}{look.summary(photos_done(job)) if job else ''}"
+    try:
+        found = photos.listing(phone.find())
+    except phone.PhoneError as e:
+        return result + look.summary(str(e)) + "</div>" + end
+    pictures, videos = [i for i in found if not photos.is_video(i)], [i for i in found if photos.is_video(i)]
+    space = photos.free() - photos.KEEP_FREE
+    rows = [("Photos on the phone", f"{len(pictures):,}, {size(pictures)}"),
+            ("Videos on the phone", f"{len(videos):,}, {size(videos)}"),
+            ("Room on the Mac", f"{max(space, 0) / 1e9:.1f} GB, with 10 GB kept free"),
+            ("Folder", "Pictures, then Phone Photos")]
+    return (result + look.table("Phone and Mac", ["", ""], rows) + button("/toolkit/photos", "Copy photos")
+            + (button("/toolkit/photos/videos", "Copy photos and videos") if videos else "")
+            + "<p class=quiet>Copies the camera and pictures folders. Files already on the Mac are skipped and never "
+            "replaced. Nothing on the phone is changed or deleted. Photos go first, and the copy stops when only 10 GB "
+            "is left free on the Mac.</p></div>" + end)
+
+
+def photos_start(videos=False):
+    try:
+        photos.start(videos)
+    except phone.PhoneError as e:
+        return str(e)
+
+
+def photos_stop():
+    photos.stop()
+    return "Stopping after this file."
+
+
+# What each button runs. A returned text is shown once on the next page.
+BUTTONS = {"/toolkit/history": history_press, "/toolkit/photos": photos_start,
+           "/toolkit/photos/videos": lambda: photos_start(videos=True), "/toolkit/photos/stop": photos_stop}
 
 
 def toolkit_result(key):
@@ -264,6 +338,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             title = "Battery Lab"
         elif self.path == "/toolkit/history":
             title = "Battery history backup"
+        elif self.path == "/toolkit/photos":
+            title = "Photo backup"
         elif self.path == "/toolkit" or (self.path.startswith("/toolkit/") and tool in look.TOOLS):
             title = "Phone Toolkit" if self.path == "/toolkit" else look.TOOLS[tool][0]
         else:
@@ -273,10 +349,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.headers.get("Sec-Fetch-Site", "none") not in ("none", "same-origin"):
             self.send_error(403)
             return
+        # Asked once, so a page that says "Copying" always looks again by itself.
+        copying = bool(self.path == "/toolkit/photos" and photos.current and photos.current.running)
         if self.path == "/toolkit":
             content = toolkit_menu()
         elif self.path == "/toolkit/history":
             content = history_page()
+        elif self.path == "/toolkit/photos":
+            content = photos_page(copying)
         elif title != "Battery Lab":
             content = toolkit_result(tool)
         else:
@@ -291,6 +371,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
         # Not "no-referrer": with that, browsers send "Origin: null" with a form, and do_POST needs the real one.
         self.send_header("Referrer-Policy", "same-origin")
+        if copying:
+            self.send_header("Refresh", "3")
         self.end_headers()
         self.wfile.write(body)
 
@@ -304,16 +386,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_error(403)
             return
         token = urllib.parse.parse_qs(self.rfile.read(int(length)).decode("utf-8", "replace")).get("token", [""])[0]
-        if self.path != "/toolkit/history":
+        if self.path not in BUTTONS:
             self.send_error(404)
             return
         if token in TOKENS:
             TOKENS.remove(token)
-            NOTICE[:] = [history_press()]
+            NOTICE[:] = filter(None, [BUTTONS[self.path]()])
         else:
             NOTICE[:] = ["That page was out of date, so nothing was done. Press the button again."]
         self.send_response(303)  # Reloading the next page can't repeat this.
-        self.send_header("Location", self.path)
+        self.send_header("Location", "/".join(self.path.split("/")[:3]))
         self.send_header("Content-Length", "0")
         self.end_headers()
 
@@ -325,4 +407,7 @@ if __name__ == "__main__":
     print(f"Battery Lab dashboard on http://{HOST}:{PORT}  (Ctrl-C to stop)")
     signal.signal(signal.SIGTERM, lambda *_: sys.exit())  # Cleans up when it is stopped this way too.
     with contextlib.suppress(KeyboardInterrupt):
-        http.server.HTTPServer((HOST, PORT), Handler).serve_forever()
+        try:
+            http.server.HTTPServer((HOST, PORT), Handler).serve_forever()
+        finally:
+            photos.stop(wait=20)

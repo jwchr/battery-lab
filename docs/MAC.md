@@ -7,6 +7,13 @@
   ```
 
 - **Watch:** pair over Wireless debugging from **Terminal.app** with a separate helper (`adb -P 5041 pair <ip>:<pairing pop-up port>`, then `connect` to the main screen's port). A Claude-launched adb helper is blocked from the local network by macOS.
+- **Installing an update** (the rule is "Phone and Watch installs" in `CLAUDE.md`): name the device with `-s` on every command, and never write its serial or address in a commit, issue or PR.
+  1. `git status` is clean and `HEAD` is `origin/main`; build both APKs there.
+  2. Phone: go on only if `dumpsys power` does not say `mWakefulness=Awake`, or Jeff said to go ahead. Check again right before step 5.
+  3. Phone: copy `battery_lab.db`, `-wal` and `-shm` into one new folder in `~/Projects/battery-lab-backups`; each file's size matches the phone's.
+  4. Check a second copy of that folder, so the backup itself is never opened. All must hold: `PRAGMA integrity_check` says `ok`; `readings` has at least as many rows as the last backup; the newest `time_ms` is from the last few hours; and `SELECT COUNT(*) FROM experiments WHERE end_ms IS NULL AND abandoned_ms IS NULL` is 0 (no test is open). If one fails, do not install.
+  5. `adb -s <device> install -r <apk>`, nothing stronger. The Watch goes straight to this step: it stores only its own job counters, and the history lives on the phone.
+  6. Open the app once, check the version stamp, that the row count did not drop, and that there is no crash in `logcat`.
 - **Before any `adb shell input`:** Battery Lab must be the resumed activity and the screen awake.
 - **Timing logs:** `ADB_SERVER_SOCKET=tcp:127.0.0.1:5040 /opt/homebrew/share/android-commandlinetools/platform-tools/adb logcat -s BatteryLabStats BatteryLabMain`.
 - **Soak readout:** `ADB=/opt/homebrew/share/android-commandlinetools/platform-tools/adb ADB_SERVER_SOCKET=tcp:127.0.0.1:5040 tools/soak_report.sh`. It prints timestamps, percent changes and counts, but its last section (fuel gauge) prints the phone's current level, voltage and temperature: remove that section before sharing the output in a commit, issue or PR.

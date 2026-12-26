@@ -155,15 +155,35 @@ class Backup(HistoryTest):
         self.assertNothingKept(phone.PhoneError, "nothing was replaced")
         self.assertEqual(100, history.latest()[2]["readings"])
 
-    def test_a_damaged_newest_backup_is_passed_over(self):
-        history.backup(NOW - datetime.timedelta(days=1))
+    def test_a_damaged_newest_backup_is_passed_over_and_made_again(self):
+        """A shortened or lost -wal still opens as a healthy database, only with readings missing."""
+        yesterday = history.backup(NOW - datetime.timedelta(days=1))[0]
+        for hours, damage in enumerate((lambda f: os.truncate(os.path.join(f, "battery_lab.db"), 100),
+                                        lambda f: os.truncate(os.path.join(f, "battery_lab.db-wal"), 32),
+                                        lambda f: os.remove(os.path.join(f, "battery_lab.db-wal")),
+                                        lambda f: os.remove(os.path.join(f, history.SUMS)))):
+            with self.subTest(hours):
+                now = NOW + datetime.timedelta(hours=hours)
+                self.assertEqual("backed up", history.daily(now))
+                self.assertEqual(history.ALREADY, history.daily(now))
+                damage(history.latest()[0])
+                self.assertEqual(yesterday, history.latest()[0])
+
+    def test_checksums_can_be_checked_without_this_tool(self):
         folder = history.backup(NOW)[0]
-        os.truncate(os.path.join(folder, "battery_lab.db"), 100)
-        self.assertEqual("phone-db-20261219-150405", os.path.basename(history.latest()[0]))
+        subprocess.run(["/usr/bin/shasum", "-a", "256", "-c", history.SUMS], cwd=folder, check=True, capture_output=True)
+        self.assertEqual(0o600, os.stat(os.path.join(folder, history.SUMS)).st_mode & 0o777)
+
+    def test_a_backup_made_by_hand_has_no_checksums_and_still_counts(self):
+        folder = history.backup(NOW)[0]
+        os.remove(os.path.join(folder, history.SUMS))
+        by_hand = os.path.join(self.root, "phone-db-20261219-0900")
+        os.rename(folder, by_hand)
+        self.assertEqual(by_hand, history.latest()[0])
 
     def test_looking_at_backups_does_not_change_them(self):
         folder = history.backup(NOW)[0]
-        before = {name: history._digest(os.path.join(folder, name)) for name in history.FILES}
+        before = {name: history._digest(os.path.join(folder, name)) for name in os.listdir(folder)}
         history.latest()
         self.assertEqual(before, {name: history._digest(os.path.join(folder, name)) for name in os.listdir(folder)})
 

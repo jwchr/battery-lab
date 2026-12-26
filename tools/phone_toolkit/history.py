@@ -37,6 +37,7 @@ DB, WAL, SHM = FILES = ("battery_lab.db", "battery_lab.db-wal", "battery_lab.db-
 TABLES = {"readings", "experiments", "forecasts", "capability_probes", "probe_events", "context_journal"}
 GOOD = re.compile(r"phone-db-(\d{8}-\d{4}(?:\d\d)?)")
 CHECK = "-check-me"
+SUMS = "checksums.txt"  # Saved with each backup. `shasum -a 256 -c checksums.txt` reads it too.
 KEEP_FREE = 1_000_000_000
 ALREADY = "today's backup is already there"
 
@@ -67,6 +68,20 @@ def _facts(serial):
 def _digest(path):
     with open(path, "rb") as f:
         return os.path.getsize(path), hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def _sums(folder):
+    paths = [os.path.join(folder, name) for name in (DB, WAL)]
+    return "".join(f"{_digest(path)[1]}  {os.path.basename(path)}\n" for path in paths if os.path.exists(path))
+
+
+def _unchanged(folder):
+    """False when a backup is no longer what was copied, or can't prove it."""
+    try:
+        with open(os.path.join(folder, SUMS)) as f:
+            return f.read() == _sums(folder)
+    except FileNotFoundError:
+        return len(os.path.basename(folder)) == len("phone-db-20260101-0000")  # Made by hand, before this tool.
 
 
 def inspect(folder):
@@ -104,8 +119,9 @@ def latest():
     with contextlib.suppress(FileNotFoundError):
         folders = [os.path.join(ROOT, name) for name in os.listdir(ROOT)]
         for folder in sorted(filter(made, folders), key=made, reverse=True):
-            with contextlib.suppress(phone.PhoneError, OSError):
-                return folder, made(folder), inspect(folder)
+            with contextlib.suppress(phone.PhoneError, OSError, UnicodeDecodeError):
+                if _unchanged(folder):
+                    return folder, made(folder), inspect(folder)
     return None
 
 
@@ -177,6 +193,9 @@ def backup(now=None):
         work = tempfile.mkdtemp(prefix=".partial-", dir=ROOT)  # Readable by this Mac user only.
         try:
             snapshot(serial, work, before)
+            with open(os.path.join(work, SUMS), "x") as f:
+                os.chmod(f.name, 0o600)
+                f.write(_sums(work))
             facts = inspect(work)
             good = last is None or facts["readings"] >= last[2]["readings"]
             folder = os.path.join(ROOT, f"phone-db-{now:%Y%m%d-%H%M%S}" + ("" if good else CHECK))

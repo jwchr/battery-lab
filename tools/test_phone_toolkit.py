@@ -94,6 +94,8 @@ Current temperatures from HAL:
 	Temperature{mValue=40.0, mType=0, mName=AP, mStatus=0}
 	Temperature{mValue=0.0, mType=4, mName=USB, mStatus=0}
 Current cooling devices from HAL:
+Temperature limits:
+	Temperature{mValue=85.0, mType=0, mName=AP, mStatus=0}
 """,
     "cmd package query-receivers --user 0 --brief -a android.intent.action.BOOT_COMPLETED": """3 receivers found:
   priority=0 preferredOrder=0 match=0x108000
@@ -325,6 +327,7 @@ class Reading(ToolkitTest):
                 ("sleep", "dumpsys deviceidle", "deep-idle: -4h", "napping: -4h"),
                 ("startup", STARTS, "    com.example.system/.Boot", "    com.example.system component=.Boot"),
                 ("startup", STARTS, DUMPS[STARTS].partition("\n")[2], ""),
+                ("startup", "pm list packages --user 0 -3 -U", "uid:10202", "uid:10202 flags:0x1"),
                 ("privacy", "dumpsys appops --op CAMERA", "Uid u0a202", "Uid u0x202")):
             with self.subTest(broken), self.assertRaisesRegex(phone.PhoneError, "doesn't know"):
                 self.assertIn(line, DUMPS[command])

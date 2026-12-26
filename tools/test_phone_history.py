@@ -42,7 +42,7 @@ class HistoryTest(base.ToolkitTest):
         self.support = os.path.join(self.folder, "support")
         for name, value in {"ROOT": self.root, "SUPPORT": self.support,
                             "AGENT": os.path.join(self.folder, "agents", "job.plist"),
-                            "TURN": self.phone.write("turn.sh", TURN)}.items():
+                            "TURN": self.phone.write("turn.sh", TURN), "SHELL": "/bin/sh"}.items():
             self.stack.enter_context(mock.patch.object(history, name, value))
         # Nothing here may reach the Mac's real timed jobs.
         self.launchctl = self.stack.enter_context(mock.patch.object(history, "_launchctl"))
@@ -279,12 +279,18 @@ class Job(HistoryTest):
         with open(history.AGENT, "rb") as f:
             job = plistlib.load(f)
         self.assertEqual((3600, "run"), (job["StartInterval"], job["ProgramArguments"][-1]))
+        self.assertEqual({"ADB_SERVER_SOCKET": f"tcp:127.0.0.1:{phone.PORT}"}, job["EnvironmentVariables"])
         script = job["ProgramArguments"][1]
         self.assertTrue(script.startswith(self.support))
         # The copy has to work on its own, away from the project.
         done = subprocess.run([sys.executable, script, "help"], capture_output=True, text=True, cwd="/")
         self.assertEqual((2, ""), (done.returncode, done.stderr))
         history.remove()
+        self.assertFalse(history.installed())
+
+    def test_a_job_with_no_usable_adb_server_is_not_turned_on(self):
+        with mock.patch.object(phone, "PORT", None), self.assertRaisesRegex(phone.PhoneError, "ADB_SERVER_SOCKET"):
+            history.install()
         self.assertFalse(history.installed())
 
     def test_a_job_macos_refuses_is_not_shown_as_on(self):

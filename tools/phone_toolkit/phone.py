@@ -12,7 +12,19 @@ import subprocess
 PKG = "com.batterylab.personal"
 SDK_ADB = "/opt/homebrew/share/android-commandlinetools/platform-tools/adb"
 ADB = os.environ.get("ADB") or (SDK_ADB if os.path.exists(SDK_ADB) else shutil.which("adb") or SDK_ADB)
-PORT = 5037  # The one adb server the toolkit uses.
+
+
+def _port(setting):
+    """The one adb server the toolkit uses: this Mac's, on adb's usual port or the one ADB_SERVER_SOCKET names.
+    None for a setting that isn't a port on this Mac."""
+    if not setting:
+        return 5037
+    named = re.fullmatch(r"tcp:(?:(?:127\.0\.0\.1|localhost):)?(\d{1,5})", setting)
+    return int(named.group(1)) if named and 0 < int(named.group(1)) < 65536 else None
+
+
+PORT = _port(os.environ.get("ADB_SERVER_SOCKET"))
+BAD_PORT = "ADB_SERVER_SOCKET must name a port on this Mac, like tcp:127.0.0.1:5040."
 
 PERMISSIONS = ("FINE_LOCATION", "COARSE_LOCATION", "RECORD_AUDIO", "CAMERA")
 
@@ -85,6 +97,8 @@ def shell(serial, command, timeout=60, output=subprocess.PIPE):
 
 def server_version():
     """The running adb server's version, asked over its port so nothing gets started. None if none runs."""
+    if PORT is None:
+        raise PhoneError(BAD_PORT)
     try:
         with socket.create_connection(("127.0.0.1", PORT), timeout=5) as link, link.makefile("rb") as answer:
             link.sendall(b"000chost:version")

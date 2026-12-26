@@ -6,6 +6,7 @@ import http.client
 import os
 import re
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -288,6 +289,26 @@ class Finding(ToolkitTest):
         self.phone.connect("phone:1", state="unauthorized")
         with self.assertRaisesRegex(phone.PhoneError, "allow debugging"):
             phone.find()
+
+    def test_the_adb_server_named_in_the_setting_is_used(self):
+        for setting, port in {None: 5037, "": 5037, "tcp:127.0.0.1:5040": 5040, "tcp:localhost:5040": 5040,
+                              "tcp:5041": 5041, "tcp:192.0.2.7:5037": None, "tcp:127.0.0.1:0": None,
+                              "tcp:127.0.0.1:70000": None, "localfilesystem:/x": None}.items():
+            with self.subTest(setting):
+                self.assertEqual(port, phone._port(setting))
+        # Read when a program starts, and handed on to adb.
+        show = self.phone.write("show.sh", '#!/bin/sh\necho "$ADB_SERVER_SOCKET"\n', 0o755)
+        code = "from phone_toolkit import phone; print(phone.PORT, phone.shell('x', 'y').stdout.decode())"
+        said = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                              cwd=os.path.dirname(os.path.abspath(__file__)),
+                              env={**os.environ, "ADB": show, "ADB_SERVER_SOCKET": "tcp:localhost:5040"}).stdout
+        self.assertEqual("5040 tcp:127.0.0.1:5040", said.strip())
+
+    def test_a_setting_that_is_not_on_this_mac_stops_before_adb_runs(self):
+        self.phone.connect("phone:1")
+        with mock.patch.object(phone, "PORT", None), self.assertRaisesRegex(phone.PhoneError, "ADB_SERVER_SOCKET"):
+            phone.find()
+        self.assertEqual("", self.phone.log())
 
     def test_a_server_of_another_version_is_left_alone(self):
         self.phone.connect("phone:1")

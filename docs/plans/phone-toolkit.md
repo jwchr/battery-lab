@@ -60,7 +60,8 @@ helper app, `pm grant`, revoking permissions, `batterystats --reset` (it erases 
    the battery drain it measures. The one timed job is tool 12.
 6. Every command has a time limit. A failure is shown as a failure, never as "none found".
 7. The tool never stops or restarts an adb server that is already running. It uses the SDK's adb
-   (the one in `docs/MAC.md`) and one named server port, both set in one place. An adb of another
+   (the one in `docs/MAC.md`) and one server port on this Mac (5037, or the one
+   `ADB_SERVER_SOCKET` names), both set in one place. An adb of another
    version would replace the running server, so the server's version is read over its port first and
    a different one stops the tool. The timed job also stops when no server is listening, so it never
    starts one by accident.

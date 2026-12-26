@@ -31,6 +31,7 @@ else:
 ROOT = os.path.expanduser("~/Projects/battery-lab-backups")
 SUPPORT = os.path.expanduser("~/Library/Application Support/Battery Lab")
 TURN = os.path.expanduser("~/Projects/control-center/phone-turn.sh")  # Shared by the Mac chats, not in this repo.
+SHELL = "/bin/zsh"  # Runs that script.
 LABEL = "com.batterylab.history-backup"
 AGENT = os.path.expanduser(f"~/Library/LaunchAgents/{LABEL}.plist")
 
@@ -146,7 +147,7 @@ def _turn():
         except BlockingIOError:
             raise Later("A backup is already running.") from None
         shared = os.path.exists(TURN)
-        if shared and subprocess.run(["/bin/zsh", TURN, "take", "Battery Lab backup"], timeout=20,
+        if shared and subprocess.run([SHELL, TURN, "take", "Battery Lab backup"], timeout=20,
                                      capture_output=True, stdin=subprocess.DEVNULL).returncode != 0:
             raise Later("Another chat is using the phone. The backup will wait.")
         try:
@@ -154,7 +155,7 @@ def _turn():
         finally:
             if shared:  # A turn that can't be given back runs out by itself, and the backup is still good.
                 with contextlib.suppress(OSError, subprocess.SubprocessError):
-                    subprocess.run(["/bin/zsh", TURN, "give"], timeout=20, capture_output=True,
+                    subprocess.run([SHELL, TURN, "give"], timeout=20, capture_output=True,
                                    stdin=subprocess.DEVNULL)
 
 
@@ -248,7 +249,10 @@ def _launchctl(*args):
 
 
 def install():
-    """Runs a copy of these files, so switching branches in the project can't break the job."""
+    """Runs a copy of these files, so switching branches in the project can't break the job.
+    The job uses the adb server this was run with, since macOS doesn't hand it ADB_SERVER_SOCKET."""
+    if phone.PORT is None:
+        raise phone.PhoneError(phone.BAD_PORT)
     home = os.path.join(SUPPORT, "phone_toolkit")
     source = os.path.dirname(os.path.abspath(__file__))
     os.makedirs(home, mode=0o700, exist_ok=True)
@@ -257,6 +261,7 @@ def install():
     os.makedirs(os.path.dirname(AGENT), exist_ok=True)
     with open(AGENT, "wb") as f:
         plistlib.dump({"Label": LABEL, "ProgramArguments": [sys.executable, os.path.join(home, "history.py"), "run"],
+                       "EnvironmentVariables": {"ADB_SERVER_SOCKET": f"tcp:127.0.0.1:{phone.PORT}"},
                        "StartInterval": 3600, "RunAtLoad": True, "ProcessType": "Background"}, f)
     domain = f"gui/{os.getuid()}"
     _launchctl("bootout", f"{domain}/{LABEL}")

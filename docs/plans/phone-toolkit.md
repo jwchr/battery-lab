@@ -69,9 +69,9 @@ helper app, `pm grant`, revoking permissions, and `batterystats --reset` (it era
   is changed. If the read-back differs, the page says the change did not take.
 - Undo puts back the recorded value, including "was not set" (delete) and "default", not an assumed
   normal value. If the value has changed since, the page shows both and asks again.
-- Tool 9 offers only apps the user installed. It refuses system apps, anything from Samsung
-  (`com.samsung.`, `com.sec.`, and any package Samsung's store or system signed in), Battery Lab,
-  and the Watch and Ring companion apps. An app already stopped is shown as such, with no undo entry.
+- Tool 9 offers only apps the phone lists as installed by the user (`pm list packages -3`). It
+  refuses system apps, every `com.samsung.` and `com.sec.` package (which covers the Watch and Ring
+  companion apps) even when the phone lists it as user-installed, and Battery Lab itself. An app already stopped is shown as such, with no undo entry.
 - Tool 10 offers Off, Fast (0.5) and Normal (1), and shows the current value first, since a phone
   may already be at the fastest setting. The three values are changed and undone as one item.
 
@@ -118,6 +118,8 @@ fake adb for the changes and backups: value not taken, undo of "not set", connec
 wrong hash, name collision, case-only collision, hostile file name, full disk, protected package,
 two devices. Each safety test is shown to fail with the protection removed. On the phone: 1 to 8,
 11 and 12 are tried read only. 9 and 10 are tried only by Jeff's own press.
+
+`tools/quiet-check.sh` runs these tests too, since the GitHub check does not run for `tools/`.
 
 ## Order of work
 1. This plan.

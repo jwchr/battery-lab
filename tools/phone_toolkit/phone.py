@@ -1,6 +1,7 @@
 """The one place that talks to the phone. Standard library only.
 
-Reads are a fixed list (READS): a page can ask for one by name but can never supply a command.
+Reads are a fixed list (READS): a page can ask for one by name but can never supply a command. `change` is the only
+function that changes the phone, and it knows two kinds of setting.
 Error messages are written here and never include the phone's address, serial or raw output.
 """
 import os
@@ -27,6 +28,10 @@ PORT = _port(os.environ.get("ADB_SERVER_SOCKET"))
 BAD_PORT = "ADB_SERVER_SOCKET must name a port on this Mac, like tcp:127.0.0.1:5040."
 
 PERMISSIONS = ("FINE_LOCATION", "COARSE_LOCATION", "RECORD_AUDIO", "CAMERA")
+BACKGROUND = "RUN_ANY_IN_BACKGROUND"
+ANIMATIONS = {"window_animation_scale": "Windows", "transition_animation_scale": "Moving between screens",
+              "animator_duration_scale": "Inside apps"}
+SPEED = re.compile(r"\d{1,3}(\.\d{1,12})?", re.A)
 
 
 def _filtered(dump, awk):
@@ -63,10 +68,12 @@ READS = {
     "patch": "getprop ro.build.version.security_patch",
     "screen_readers": "settings --user 0 get secure enabled_accessibility_services",
     "notification_readers": "settings --user 0 get secure enabled_notification_listeners",
+    # "Unplaced" tells the reader a setting stood where none is expected, so it can't pass for "never set".
     **{f"ops_{name}": _filtered(f"dumpsys appops --op {name}",
-                                "'/^AppOps Service state/{print} /^ ? ?[^ ]/{on = (/^  Uid / && "
-                                f"{MAIN_USER})}} on{{print}}'")
-       for name in PERMISSIONS},
+                                "'/^AppOps Service state/{print} /^ ? ?[^ ]/{uid = /^  Uid /; on = (uid && "
+                                f"{MAIN_USER})}} on{{print}} !uid && /{BACKGROUND}/{{print \"Unplaced\"}}'")
+       for name in (*PERMISSIONS, BACKGROUND)},
+    "animations": f"for k in {' '.join(ANIMATIONS)}; do settings --user 0 get global $k || exit 1; done",
 }
 
 # Asked of every connected device, to pick the phone.
@@ -93,6 +100,22 @@ def _adb(*args, timeout=60, output=subprocess.PIPE):
 def shell(serial, command, timeout=60, output=subprocess.PIPE):
     """Runs a command from the toolkit's own fixed text. `output` can be a file, for copying."""
     return _adb("-s", serial, "shell", command, timeout=timeout, output=output)
+
+
+def change(serial, kind, name, value):
+    """Changes one setting: an app's background mode, or an animation speed (None puts it back to never set)."""
+    if (kind == "background" and re.fullmatch(r"[A-Za-z]\w*(\.\w+)+", name, re.A)
+            and value in ("allow", "ignore", "deny", "default")):
+        command = f"cmd appops set --user 0 {name} {BACKGROUND} {value}"
+    elif kind == "speed" and name in ANIMATIONS and value is None:
+        command = f"settings --user 0 delete global {name}"
+    elif kind == "speed" and name in ANIMATIONS and SPEED.fullmatch(value):
+        command = f"settings --user 0 put global {name} {value}"
+    else:
+        raise PhoneError("That is not a setting this tool can change.")
+    result = shell(serial, command, timeout=20)
+    if result.returncode != 0 or re.search(rb"Error|Exception|Permission Denial", result.stdout + result.stderr):
+        raise PhoneError("The phone did not accept the change.")
 
 
 def server_version():

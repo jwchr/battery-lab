@@ -192,12 +192,8 @@ RULES = {"allow": "allowed", "default": "allowed", "foreground": "while in use",
 ACCESS = re.compile(r"\s+Access: \[([a-z]+)-[a-z]+\] (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)")
 
 
-def app_op(text, uids):
-    """One permission: {package: (rule, last use, last use in the background)} for the main user.
-
-    `uids` is {package: uid}. Android's own rule: the setting for the uid decides unless it is the
-    default (allow, for these permissions); then the package's setting does.
-    """
+def _app_ops(text):
+    """The main user's part of one `dumpsys appops` report: {uid: mode}, {package: mode}, and two of last uses."""
     if "AppOps Service state" not in text:
         raise Unreadable("privacy")
     uid_rule, own_rule, used, background = {}, {}, {}, {}
@@ -217,6 +213,26 @@ def app_op(text, uids):
             used[package] = max(match[2], used.get(package, ""))
             if match[1] in ("bg", "cch"):
                 background[package] = max(match[2], background.get(package, ""))
+        elif re.match(r" {6}[A-Z]", line):  # A setting in a form this does not know.
+            raise Unreadable("privacy")
+    return uid_rule, own_rule, used, background
+
+
+def modes(text):
+    """The settings themselves, by uid and by package. One that is not listed is at its default, so none at all is
+    a real answer here."""
+    if "Unplaced" in text:
+        raise Unreadable("background")
+    return _app_ops(text)[:2]
+
+
+def app_op(text, uids):
+    """One permission: {package: (rule, last use, last use in the background)} for the main user.
+
+    `uids` is {package: uid}. Android's own rule: the setting for the uid decides unless it is the
+    default (allow, for these permissions); then the package's setting does.
+    """
+    uid_rule, own_rule, used, background = _app_ops(text)
     if not uid_rule and not own_rule:
         raise Unreadable("privacy")
     result = {}

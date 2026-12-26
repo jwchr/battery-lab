@@ -8,11 +8,13 @@ cd "$(dirname "$0")/.." || exit 1
 logs=$(mktemp -d) || exit 1
 trap 'rm -rf "$logs"' EXIT
 python3 -m unittest tools/test_phone_toolkit.py >"$logs/toolkit" 2>&1 & toolkit=$!
+python3 -m unittest tools/test_phone_history.py >"$logs/history" 2>&1 & history=$!
 python3 -m unittest tools/test_mac_tool_regressions.py >"$logs/reports" 2>&1 & reports=$!
 "${GRADLE:-gradle}" --no-daemon -q --continue \
   :rf:test :app:assembleDebug :app:testDebugUnitTest :wear:testDebugUnitTest \
   :app:lintDebug :wear:lintDebug :wear:assembleDebug :widgetprobe:assembleDebug "$@"
 result=$?
 wait "$toolkit" || { cat "$logs/toolkit"; result=1; }
+wait "$history" || { cat "$logs/history"; result=1; }
 wait "$reports" || { cat "$logs/reports"; result=1; }
 exit "$result"

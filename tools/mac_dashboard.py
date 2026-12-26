@@ -15,12 +15,17 @@ battery keys and the batterystats summary lines (never the per-app list).
 The Phone Toolkit page (/toolkit) reads one thing from the phone each time a button is pressed. Its
 results, per-app lists included, are shown once and never saved. See docs/plans/phone-toolkit.md.
 """
+import atexit
+import collections
 import contextlib
+import datetime
 import html
 import http.server
 import os
 import re
+import secrets
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -29,40 +34,25 @@ import time
 import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from phone_toolkit import look, phone  # noqa: E402  (this folder has to be on the path first)
+from phone_toolkit import history, look, phone  # noqa: E402  (this folder has to be on the path first)
 
-PKG = "com.batterylab.personal"
 HOST, PORT = "127.0.0.1", 8765
 ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
-ADB = os.environ.get("ADB") or shutil.which("adb") or "/opt/homebrew/bin/adb"
 WORK = tempfile.mkdtemp(prefix="battery-lab-dash-")
+atexit.register(shutil.rmtree, WORK, ignore_errors=True)  # It can hold a copy of the history.
 FIXED_DB = sys.argv[1] if len(sys.argv) > 1 else None
 
 BATTERY_KEYS = re.compile(r"^\s*(level|scale|voltage|temperature|status|Charge counter|"
                           r"mSavedBatteryAsoc|mSavedBatteryUsage):")
-STATS_KEYS = re.compile(r"^\s*(Time on battery|Time on battery screen off|Total run time|"
-                        r"Discharge|Screen off discharge|Screen on discharge|Capacity:|Computed drain|"
-                        r"Start clock time)")
 
 
-def adb(*args, binary=False):
-    out = subprocess.run([ADB, *args], capture_output=True, timeout=60).stdout
-    return out if binary else out.decode("utf-8", "replace")
-
-
-def pull():
-    """Copies battery_lab.db (+ -wal/-shm) into the temp folder; returns its path."""
-    if FIXED_DB:
-        return FIXED_DB
-    for suffix in ("", "-wal", "-shm"):
-        data = adb("exec-out", "run-as", PKG, "cat", f"databases/battery_lab.db{suffix}", binary=True)
-        path = os.path.join(WORK, f"battery_lab.db{suffix}")
-        if data and not data.startswith(b"run-as:") and not data.startswith(b"cat:"):
-            with open(path, "wb") as f:
-                f.write(data)
-        elif os.path.exists(path):
-            os.remove(path)
-    return os.path.join(WORK, "battery_lab.db")
+def pull(serial):
+    """A checked copy of the phone's history in the temp folder; returns its path."""
+    for name in history.FILES:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(os.path.join(WORK, name))
+    history.snapshot(serial, WORK)
+    return os.path.join(WORK, history.DB)
 
 
 def q(db, sql, args=()):
@@ -98,9 +88,10 @@ def sparkline(points, color):
 
 
 def page():
-    path = pull()
+    serial = None if FIXED_DB else phone.find()
+    path = FIXED_DB or pull(serial)
     if not os.path.exists(path):
-        return "<p>No database. Is the phone connected with USB debugging on and a debug build installed?</p>"
+        return "<p>There is no database at that path.</p>"
     with contextlib.closing(sqlite3.connect(
             f"file:{urllib.parse.quote(os.path.abspath(path))}?mode=ro", uri=True)) as db:
         now = time.time() * 1000
@@ -142,8 +133,8 @@ def page():
              for m, s, sp, e, ep in q(db, f"SELECT mode, start_ms, start_pct, end_ms, end_pct FROM experiments {kept(db, 'experiments', 'abandoned_ms')} ORDER BY start_ms DESC LIMIT 20")]))
 
     if not FIXED_DB:
-        battery = [l.strip() for l in adb("shell", "dumpsys", "battery").splitlines() if BATTERY_KEYS.match(l)]
-        stats = [l.strip() for l in adb("shell", "dumpsys", "batterystats", "--charged").splitlines() if STATS_KEYS.match(l)]
+        battery = [l.strip() for l in phone.read(serial, "battery").splitlines() if BATTERY_KEYS.match(l)]
+        stats = [l.strip() for l in phone.read(serial, "since_full").splitlines()]
         parts.append("<h2>Fuel gauge (dumpsys battery)</h2><pre>" + html.escape("\n".join(battery) or "unavailable") + "</pre>")
         parts.append("<h2>Since last full charge (batterystats summary)</h2><pre>" +
                      html.escape("\n".join(dict.fromkeys(stats)) or "unavailable") + "</pre>")
@@ -155,7 +146,7 @@ color:#1e3550;background:#fbf8f2}h1{font-size:26px}h2{font-size:16px;margin-top:
 table{border-collapse:collapse;width:100%;font-size:12.5px}td,th{border-bottom:1px solid #eae4da;padding:4px 6px;text-align:left}
 .quiet{color:#7c8592}.spark{width:100%;height:90px;background:#fff;border:1px solid #ece5d8;border-radius:8px}
 pre{background:#fff;border:1px solid #ece5d8;border-radius:8px;padding:10px;white-space:pre-wrap}
-a.btn{display:inline-block;padding:6px 12px;border-radius:14px;background:#24456b;color:#fff;text-decoration:none}
+.btn{display:inline-block;padding:6px 12px;border-radius:14px;background:#24456b;color:#fff;text-decoration:none}
 *{box-sizing:border-box}header{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:baseline;justify-content:space-between}
 header h1{margin:0}nav{display:flex;gap:8px;margin:12px 0 20px}nav a{padding:8px 14px;border-radius:14px;color:#24456b;
 text-decoration:none;border:1px solid #cdd6e0}nav a[aria-current]{background:#24456b;color:#fff;border-color:#24456b}
@@ -166,7 +157,7 @@ font-size:15px;margin-bottom:2px}.tools span{color:#5f6975}.summary{font-size:18
 .result table{font-size:14px;margin:20px 0 8px}.result caption,.result h3{text-align:left;font-weight:600;font-size:15px;
 margin:0;padding:0 0 6px}.result td,.result th{padding:8px 6px;vertical-align:top;overflow-wrap:break-word}
 .result tbody th{font-weight:400;overflow-wrap:anywhere}.result thead th{color:#5f6975;font-weight:500}.result small{display:block;color:#5f6975;
-font-size:12px}details{margin:8px 0}details summary{cursor:pointer;color:#24456b}.result .quiet,header .quiet{color:#5f6975;line-height:1.45}"""
+font-size:12px}form{margin:16px 0 8px}button.btn{border:0;font:inherit;cursor:pointer}details{margin:8px 0}details summary{cursor:pointer;color:#24456b}.result .quiet,header .quiet{color:#5f6975;line-height:1.45}"""
 
 
 def stamp():
@@ -194,7 +185,58 @@ def shell(title, content, toolkit):
 def toolkit_menu():
     return "<p>Press one to read it from the phone. Nothing on the phone is changed.</p><ul class=tools>" + "".join(
         f"<li><a href='/toolkit/{key}'><b>{html.escape(title)}</b><span>{html.escape(about)}</span></a></li>"
-        for key, (title, about, _) in look.TOOLS.items()) + "</ul>"
+        for key, (title, about, _) in look.TOOLS.items()) + (
+        "</ul><h2>Back up</h2><ul class=tools><li><a href='/toolkit/history'><b>Battery history</b>"
+        "<span>The copy of the Battery Lab history on this Mac</span></a></li></ul>")
+
+
+TOKENS = collections.deque(maxlen=20)  # One per form shown; each works once.
+NOTICE = []  # What the last button press did, shown once.
+
+
+def button(path, label):
+    """A form for something that does more than read. See Handler.do_POST for the checks."""
+    TOKENS.append(secrets.token_urlsafe(24))
+    return (f"<form method=post action='{path}'><input type=hidden name=token value='{TOKENS[-1]}'>"
+            f"<button class=btn>{html.escape(label)}</button></form>")
+
+
+def history_page():
+    """The backups on this Mac. Reads the Mac only; the phone is read when the button is pressed."""
+    last = history.latest()
+    told = "".join(f"<p class=summary>{html.escape(NOTICE.pop())}</p>" for _ in NOTICE[:1])
+    if last is None:
+        says, rows = "There is no backup on this Mac yet.", []
+    else:
+        folder, made, facts = last
+        days = (datetime.datetime.now() - made).days
+        says = (f"The last good backup is {days} days old. Check that the phone is on the home Wi-Fi with Wireless "
+                "debugging on." if days >= 3 else "The battery history is backed up.")
+        newest = datetime.datetime.fromtimestamp(facts["newest_ms"] / 1000) if facts["newest_ms"] else None
+        rows = [("Last good backup", f"{made:%a %b %-d, %-I:%M %p}"),
+                ("Newest reading in it", f"{newest:%a %b %-d, %-I:%M %p}" if newest else None),
+                ("Readings", f"{facts['readings']:,}"),
+                ("Folder", os.path.basename(folder))]
+    rows += [("Backs up by itself", "yes, once a day" if history.installed() else "no"),
+             ("Last automatic try", history.last_log() or "none yet")]
+    odd = history.to_check()
+    if odd:
+        rows.append(("Copies to check", f"{odd} with fewer readings than the backup before"))
+    return (f"<div class=result>{told}{look.summary(says)}{look.table('Backups on this Mac', ['', ''], rows)}"
+            + button("/toolkit/history", "Back up now") + "<p class=quiet>Copies the history from the phone and checks "
+            "the copy. Nothing on the phone is changed, and no backup is ever deleted or replaced.</p></div>"
+            "<a class=btn href='/toolkit'>All tools</a>")
+
+
+def history_press():
+    try:
+        folder, facts, good = history.backup()
+        return (f"Backed up {facts['readings']:,} readings." if good else
+                "Copied, but it holds fewer readings than the last good backup. Both are kept. Check the app's history.")
+    except phone.PhoneError as e:
+        return str(e)
+    except (OSError, subprocess.SubprocessError) as e:  # a full disk, for example; the text could hold a path
+        return f"The backup did not finish ({type(e).__name__}). Earlier backups were not touched."
 
 
 def toolkit_result(key):
@@ -218,6 +260,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         tool = self.path.removeprefix("/toolkit/")
         if self.path in ("/", "/index.html"):
             title = "Battery Lab"
+        elif self.path == "/toolkit/history":
+            title = "Battery history backup"
         elif self.path == "/toolkit" or (self.path.startswith("/toolkit/") and tool in look.TOOLS):
             title = "Phone Toolkit" if self.path == "/toolkit" else look.TOOLS[tool][0]
         else:
@@ -229,6 +273,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         if self.path == "/toolkit":
             content = toolkit_menu()
+        elif self.path == "/toolkit/history":
+            content = history_page()
         elif title != "Battery Lab":
             content = toolkit_result(tool)
         else:
@@ -240,10 +286,34 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
-        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
+        # Not "no-referrer": with that, browsers send "Origin: null" with a form, and do_POST needs the real one.
+        self.send_header("Referrer-Policy", "same-origin")
         self.end_headers()
         self.wfile.write(body)
+
+    def do_POST(self):
+        """Buttons that do more than read. Only a form this page just showed can press one, and only once."""
+        host = self.headers.get("Host", "").strip().lower()
+        length = self.headers.get("Content-Length", "")
+        if (host not in ALLOWED_HOSTS or self.headers.get("Origin") != f"http://{host}"
+                or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin"
+                or not length.isdecimal() or int(length) > 1000):
+            self.send_error(403)
+            return
+        token = urllib.parse.parse_qs(self.rfile.read(int(length)).decode("utf-8", "replace")).get("token", [""])[0]
+        if self.path != "/toolkit/history":
+            self.send_error(404)
+            return
+        if token in TOKENS:
+            TOKENS.remove(token)
+            NOTICE[:] = [history_press()]
+        else:
+            NOTICE[:] = ["That page was out of date, so nothing was done. Press the button again."]
+        self.send_response(303)  # Reloading the next page can't repeat this.
+        self.send_header("Location", self.path)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def log_message(self, *args):
         pass
@@ -251,9 +321,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     print(f"Battery Lab dashboard on http://{HOST}:{PORT}  (Ctrl-C to stop)")
-    try:
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit())  # Cleans up when it is stopped this way too.
+    with contextlib.suppress(KeyboardInterrupt):
         http.server.HTTPServer((HOST, PORT), Handler).serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        shutil.rmtree(WORK, ignore_errors=True)

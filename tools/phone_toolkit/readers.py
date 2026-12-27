@@ -221,7 +221,7 @@ def _app_ops(text):
 def modes(text):
     """The settings themselves, by uid and by package. One that is not listed is at its default, so none at all is
     a real answer here."""
-    if "Unplaced" in text:
+    if "Unplaced" in text.splitlines():  # The whole line: an app's own name could hold the word.
         raise Unreadable("background")
     return _app_ops(text)[:2]
 

@@ -148,6 +148,23 @@ class Background(ChangesTest):
         self.assertEqual(({CHAT: "default"}, "started"), (entry["before"], entry["state"]))
         self.assertEqual(0o600, stat.S_IMODE(os.stat(os.path.join(self.support, "changes.json")).st_mode))
 
+    def test_an_undo_cut_short_is_not_known_to_have_worked(self):
+        changes.run(changes.stop(CHAT))
+        entry, = changes.saved()
+        self.assertEqual("done", entry["state"])
+        with mock.patch.object(phone, "change", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            changes.run(changes.undo("background", entry["id"]))
+        self.assertEqual([{**entry, "state": "started"}], changes.saved())
+        self.assertIn("Put back", changes.run(changes.undo("background", entry["id"])))
+        self.assertEqual([], changes.saved())
+
+    def test_an_app_named_like_the_readers_mark_is_read(self):
+        text = "AppOps Service state:\n  Uid u0a201:\n    Package com.example.Unplaced:\n" \
+               "      RUN_ANY_IN_BACKGROUND (ignore):\n"
+        self.assertEqual({"com.example.Unplaced": "ignore"}, changes.readers.modes(text)[1])
+        with self.assertRaises(changes.readers.Unreadable):
+            changes.readers.modes(text + "Unplaced\n")
+
     def test_a_list_that_cannot_be_saved_or_read_means_no_change(self):
         change = changes.stop(CHAT)
         with mock.patch.object(os, "replace", side_effect=OSError):

@@ -6,7 +6,7 @@
   ADB_SERVER_SOCKET=tcp:127.0.0.1:5037 /opt/homebrew/share/android-commandlinetools/platform-tools/adb devices
   ```
 
-  The commands below say 5037; use the port that lists the device. After a Mac restart no server is running: start one with `adb start-server` in the app's Terminal panel.
+  The commands below say 5037; use the port that lists the device. The Watch and an emulator can be on the same port, so where a command says `<phone>`, put the phone's name from the `devices` list (and never write it in a commit, issue or PR). After a Mac restart no server is running: start one with `adb start-server` in the app's Terminal panel.
 
 - **Watch:** with Wireless debugging on, it shows up on 5037 by itself if it was paired before. If it drops, run `adb connect` with the address on its Wireless debugging screen. Only if that fails, pair it from **Terminal.app** with a separate helper (`adb -P 5041 pair <ip>:<pairing pop-up port>`, then `connect` to the main screen's port). macOS can block an adb helper that Claude starts from the local network.
 - **Installing an update** (the rule is "Phone and Watch installs" in `CLAUDE.md`): set `ADB_SERVER_SOCKET` to the adb server that lists the device (see the top of this file), name the device with `-s` on every command, and never write its serial or address in a commit, issue or PR.
@@ -18,8 +18,8 @@
   6. `adb -s <device> install -r <apk>`, nothing stronger. The Watch needs only steps 1, 6 and 7: it stores only its own job counters, and the history lives on the phone.
   7. Open the app once and check that the version stamp shows the commit from step 1 and there is no crash in `logcat`. Phone: also check that the row count did not drop.
 - **Before any `adb shell input`:** Battery Lab must be the resumed activity and the screen awake.
-- **Timing logs:** `ADB_SERVER_SOCKET=tcp:127.0.0.1:5037 /opt/homebrew/share/android-commandlinetools/platform-tools/adb logcat -s BatteryLabStats BatteryLabMain`.
-- **Soak readout:** `ADB=/opt/homebrew/share/android-commandlinetools/platform-tools/adb ADB_SERVER_SOCKET=tcp:127.0.0.1:5037 tools/soak_report.sh`. It prints timestamps, percent changes and counts, but its last section (fuel gauge) prints the phone's current level, voltage and temperature: remove that section before sharing the output in a commit, issue or PR.
+- **Timing logs:** `ANDROID_SERIAL=<phone> ADB_SERVER_SOCKET=tcp:127.0.0.1:5037 /opt/homebrew/share/android-commandlinetools/platform-tools/adb logcat -s BatteryLabStats BatteryLabMain`.
+- **Soak readout:** `ANDROID_SERIAL=<phone> ADB=/opt/homebrew/share/android-commandlinetools/platform-tools/adb ADB_SERVER_SOCKET=tcp:127.0.0.1:5037 tools/soak_report.sh`. It prints timestamps, percent changes and counts, but its last section (fuel gauge) prints the phone's current level, voltage and temperature: remove that section before sharing the output in a commit, issue or PR.
 - **Mac build and tests** (the quiet check; Gradle 9.9.4 is unpacked under `~/.gradle/dists-manual`, since the project has no wrapper):
 
   ```bash

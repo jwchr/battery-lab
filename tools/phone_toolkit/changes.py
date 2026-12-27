@@ -153,6 +153,7 @@ def _run(change):
             entries.append(entry)
         elif entry is None:
             raise Refused("That change is no longer in the undo list.")
+        entry["state"] = "started"  # Until the phone answers again, an undo cut short is not known to have worked.
         _save(entries)  # For an undo too: a list that can't be saved must stop it before the phone is touched.
         problem = None
         try:

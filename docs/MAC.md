@@ -1,15 +1,15 @@
 # Working with the phone and watch from the Mac
 
-- **adb:** over Wi-Fi the phone is on the usual adb server, port 5037. If it isn't there, look on 5040 (USB):
+- **adb:** over Wi-Fi the phone is on the usual adb server, port 5037. If it isn't there, look on 5040 (USB). The Watch is on 5037 too, or on 5041 after the fallback below:
 
   ```bash
   ADB_SERVER_SOCKET=tcp:127.0.0.1:5037 /opt/homebrew/share/android-commandlinetools/platform-tools/adb devices
   ```
 
-  The commands below say 5037; use the port that lists the device. The Watch and an emulator can be on the same port, so where a command says `<phone>`, put the phone's name from the `devices` list (and never write it in a commit, issue or PR). After a Mac restart no server is running: start one with `adb start-server` in the app's Terminal panel.
+  The commands below say 5037; use the port that lists the device. The Watch and an emulator can be on the same port, so where a command says `<phone>`, put the phone's name from the `devices` list (and never write it in a commit, issue or PR). After a Mac restart no server is running: start one with `/opt/homebrew/share/android-commandlinetools/platform-tools/adb start-server`, in the Claude app's Terminal panel or in Terminal.app.
 
-- **Watch:** with Wireless debugging on, it shows up on 5037 by itself if it was paired before. If it drops, run `adb connect` with the address on its Wireless debugging screen. Only if that fails, pair it from **Terminal.app** with a separate helper (`adb -P 5041 pair <ip>:<pairing pop-up port>`, then `connect` to the main screen's port). macOS can block an adb helper that Claude starts from the local network.
-- **Installing an update** (the rule is "Phone and Watch installs" in `CLAUDE.md`): set `ADB_SERVER_SOCKET` to the adb server that lists the device (see the top of this file), name the device with `-s` on every command, and never write its serial or address in a commit, issue or PR.
+- **Watch:** with Wireless debugging on, it shows up on 5037 by itself if it was paired before. If it drops, run `/opt/homebrew/share/android-commandlinetools/platform-tools/adb connect <ip>:<main screen's port>` with the address on its Wireless debugging screen. Only if that fails, use a separate helper from **Terminal.app**: `/opt/homebrew/share/android-commandlinetools/platform-tools/adb -P 5041 pair <ip>:<pairing pop-up port>`, then `/opt/homebrew/share/android-commandlinetools/platform-tools/adb -P 5041 connect <ip>:<main screen's port>`. The Watch is then on 5041. macOS can block an adb helper that Claude starts from the local network.
+- **Installing an update** (the rule is "Phone and Watch installs" in `CLAUDE.md`): set `ADB_SERVER_SOCKET` to the adb server that lists the device (5037, 5040 or 5041, see the top of this file), name the device with `-s` on every command, and never write its serial or address in a commit, issue or PR.
   1. `git fetch origin`, then check that `git status` is clean and `HEAD` equals both `origin/main` and the merge commit GitHub shows for the PR; build the APKs there with `:app:assembleDebug` and `:wear:assembleDebug`.
   2. Phone: go on only if `dumpsys power` does not say `mWakefulness=Awake`, or Jeff said to go ahead.
   3. Phone: copy `battery_lab.db`, `-wal` and `-shm` into one new folder in `~/Projects/battery-lab-backups`; each file's size matches the phone's.

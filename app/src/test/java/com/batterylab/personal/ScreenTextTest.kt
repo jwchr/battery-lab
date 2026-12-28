@@ -106,4 +106,38 @@ class ScreenTextTest {
             assertFalse(staleCsvCopy("other.csv", prefix, hourAgo - 1, now))
         }
     }
+
+    @Test fun `the lean says which way the estimates ran`() {
+        assertEquals("2.1 too high on average", leanText(2.1))   // predicted minus actual above zero
+        assertEquals("0.4 too low on average", leanText(-0.4))
+        assertEquals("no lean either way", leanText(0.04))
+        assertEquals("no lean either way", leanText(-0.04))
+        assertEquals("lean unknown", leanText(null))
+        assertEquals("lean unknown", leanText(Double.NaN))
+    }
+
+    @Test fun `road distance is in miles from a tenth of a mile and feet below it`() {
+        assertEquals("0 ft", roadDistanceText(0.0))
+        assertEquals("528 ft", roadDistanceText(160.8))
+        assertEquals("0.1 mi", roadDistanceText(160.9))
+        assertEquals("1.0 mi", roadDistanceText(1609.0))
+        assertEquals("12.4 mi", roadDistanceText(20_000.0))
+    }
+
+    @Test fun `lift height stays metric`() {
+        assertEquals("525 m", liftHeightText(524.6))
+        assertEquals("1.0 km", liftHeightText(1000.0))
+    }
+
+    @Test fun `the charger loss note shows whether or not a rate is set`() {
+        val note = "charger losses add roughly 15\u201320% at the wall."
+        assertEquals(true, costCaption("17.0", true).startsWith("At 17.0\u00a2 per kWh, the rate you set.") && costCaption("17.0", true).endsWith(note))
+        assertEquals(true, costCaption("17.0", false).contains("U.S. average home price") && costCaption("17.0", false).endsWith(note))
+    }
+
+    @Test fun `each graph names the unit its numbers are in`() {
+        assertEquals(listOf(null, "mV", "mA", "W", "\u00b0C"), listOf(BatteryGraph.Metric.PERCENT, BatteryGraph.Metric.VOLTAGE,
+            BatteryGraph.Metric.CURRENT, BatteryGraph.Metric.POWER, BatteryGraph.Metric.TEMP).map(::graphUnit))
+        assertEquals(5, BatteryGraph.Metric.values().size)
+    }
 }

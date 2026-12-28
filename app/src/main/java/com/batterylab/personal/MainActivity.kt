@@ -664,7 +664,7 @@ class MainActivity : StyledActivity() {
         val androidLine = when {
             androidEstimate == null -> null
             last?.charging == true -> null   // shown as the big number on the right instead
-            else -> androidEstimate.dischargeMs?.let { "Android: ${span(it)} left" }
+            else -> androidEstimate.dischargeMs?.let { "Android estimate: ${span(it)} left" }
         }
         val status = DeviceCard.status(last, fresh)
         val statusColor = when (status) {
@@ -747,7 +747,7 @@ class MainActivity : StyledActivity() {
                     textSize = 11f; setTextColor(Palette.quiet)
                 })
                 if (projection != null || chargeMs != null || unit.endsWith("(est.)")) addView(TextView(this@MainActivity).apply {
-                    text = if (chargeMs != null && projection == null) "Android's estimate" else "Battery Lab's estimate"
+                    text = if (chargeMs != null && projection == null) "Android estimate" else "Battery Lab estimate"
                     textSize = 9.5f; setTextColor(Palette.quiet)
                 })
             })
@@ -1430,17 +1430,6 @@ class BatteryGraph(context: android.content.Context, private val series: List<Li
         PERCENT("Charge"), VOLTAGE("Voltage"), CURRENT("Current"), POWER("Power"), TEMP("Temp")
     }
 
-    companion object {
-        /** The unit of the numbers on the axis; null where each number already carries it. */
-        fun unit(metric: Metric) = when (metric) {
-            Metric.PERCENT -> null
-            Metric.VOLTAGE -> "mV"
-            Metric.CURRENT -> "mA"
-            Metric.POWER -> "W"
-            Metric.TEMP -> "\u00b0C"
-        }
-    }
-
     var metric = Metric.PERCENT
         set(value) {
             if (field == value) return
@@ -1598,7 +1587,7 @@ class BatteryGraph(context: android.content.Context, private val series: List<Li
             canvas.drawText(label, 0f, y + 4f * d, paint)
         }
         // The axis numbers have no room for a unit, so it is named once, at the foot of their column, clear of the line.
-        unit(metric)?.let { canvas.drawText(it, 0f, h - 4f * d, paint) }
+        graphUnit(metric)?.let { canvas.drawText(it, 0f, h - 4f * d, paint) }
         if (metric == Metric.CURRENT && lo < 0 && hi > 0) {
             paint.style = Paint.Style.STROKE; paint.color = Palette.quiet
             val zero = y(0.0, lo, hi)

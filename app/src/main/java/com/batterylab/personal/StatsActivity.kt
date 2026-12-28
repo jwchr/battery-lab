@@ -540,14 +540,12 @@ class StatsActivity : StyledActivity() {
         val cents = wh / 1000 * rate
         val fullCharge = prep.fullCharge
         section("What it costs", "${money(cents)} of electricity so far.",
-            (if (prep.rateIsSet) "At ${f1(rate)}\u00a2 per kWh, the rate you set." else
-                "At ${f1(rate)}\u00a2 per kWh, the U.S. average home price. Set your own rate from your bill.") +
-                    " Battery side only; charger losses add roughly 15\u201320% at the wall.").apply {
+            costCaption(f1(rate), prep.rateIsSet)).apply {
             addTileList(listOfNotNull(
                 Tile(money(fullCharge / 1000 * rate), "per full charge", "${f1(fullCharge)} Wh", "\uD83D\uDCB5"),
                 if (days >= 1.0) Tile(money(cents / days * 365), "a year at this pace", "for the phone", "\uD83D\uDCC6") else null,
                 Tile(hoursOrMinutes(wh / 1000 / FRIDGE_KWH_PER_DAY * 24), "of a fridge", "a typical fridge uses about 1.5 kWh a day", "\uD83E\uDDCA"),
-                Tile(distance(wh / EV_WH_PER_METER), "in an electric car", "at about 300 Wh per mile", "\uD83D\uDE97"),
+                Tile(roadDistanceText(wh / EV_WH_PER_METER), "in an electric car", "at about 300 Wh per mile", "\uD83D\uDE97"),
             ))
             addView(makeButton(if (prep.rateIsSet) "Change your rate" else "Set your rate") { askRate(prep.rate, prep.rateIsSet) },
                 LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(12) })
@@ -579,8 +577,8 @@ class StatsActivity : StyledActivity() {
             ))
             eyebrowRow("Muscle power")
             addTileList(listOf(
-                Tile(height(wh * 3600 / (7 * G)), "bowling-ball lift", "how high it could lift a 7 kg ball", "\uD83C\uDFB3"),
-                Tile(height(wh * 3600 / (CAR_KG * G)), "car lift", "raising a 1,500 kg car straight up", "\uD83D\uDE99"),
+                Tile(liftHeightText(wh * 3600 / (7 * G)), "bowling-ball lift", "how high it could lift a 7 kg ball", "\uD83C\uDFB3"),
+                Tile(liftHeightText(wh * 3600 / (CAR_KG * G)), "car lift", "raising a 1,500 kg car straight up", "\uD83D\uDE99"),
                 Tile(fmt(wh * 3600 / (PERSON_KG * G * FLOOR_M)), "flights of stairs", "a 75 kg person, 3 m a floor, pure lifting work", "\uD83E\uDE9C"),
                 Tile(f1(wh / BANANA_WH), "bananas", "of food energy, 105 Calories each", "\uD83C\uDF4C"),
             ))
@@ -645,7 +643,7 @@ class StatsActivity : StyledActivity() {
                 "Drop beyond the idle rate while each app was on screen. " +
                     (if (d.usedCounter) "Measured with the charge counter (mAh), so it isn't limited to 1% steps. "
                     else "Measured in 1% steps. ") + "W = mAh \u00d7 voltage \u00f7 hours on screen.",
-                "Last ${f1(spanDays)} days. Apps you hid count as Other. \u201cbg\u201d is time the app ran a visible background service.")
+                "Last ${f1(spanDays)} days. Apps you hid count as Other. \u201cin background\u201d is time the app ran a visible background service.")
         }
     }
 
@@ -656,14 +654,6 @@ class StatsActivity : StyledActivity() {
 
     private fun na(v: Double?, unit: String = "", digits: Int = 1) =
         v?.let { String.format(Locale.US, "%.${digits}f", it) + unit } ?: "unknown"
-
-    /** A signed average error in plain words. It is predicted minus actual, so above zero means it guessed too high. */
-    private fun lean(bias: Double?) = when {
-        bias == null -> "lean unknown"
-        kotlin.math.abs(bias) < 0.05 -> "no lean either way"
-        bias > 0 -> "${f1(bias)} too high on average"
-        else -> "${f1(-bias)} too low on average"
-    }
 
     private fun LinearLayout.auditRow(title: String, lines: List<String>) {
         addView(label(title, 13f, ink, bold = true).apply { setPadding(0, dp(12), 0, dp(2)) })
@@ -724,15 +714,15 @@ class StatsActivity : StyledActivity() {
                 for (h in card) {
                     if (h.n == 0 && h.androidN == 0) continue
                     addView(label("${h.hours} hours ahead", 13f, ink, bold = true).apply { setPadding(0, dp(6), 0, dp(2)) })
-                    addView(label("Battery Lab: off by ${na(h.labMae, " pts")} (${lean(h.labBias)}, ${h.n} checked)" +
-                        (if (h.androidN > 0) "\nAndroid: off by ${na(h.androidMae, " pts")} (${lean(h.androidBias)}, ${h.androidN} checked)" +
+                    addView(label("Battery Lab: off by ${na(h.labMae, " pts")} (${leanText(h.labBias)}, ${h.n} checked)" +
+                        (if (h.androidN > 0) "\nAndroid: off by ${na(h.androidMae, " pts")} (${leanText(h.androidBias)}, ${h.androidN} checked)" +
                             (if (h.androidN < h.n) "\nOn those same ${h.androidN}, Battery Lab: off by ${na(h.pairedLabMae, " pts")}" else "") else ""),
                         12.5f, Palette.body))
                 }
             }
             evidence("Forecasts stored on this phone, frozen when made, model ${prep.model}.",
                 "Error = predicted % − actual % at each horizon, interpolated between the readings around it. " +
-                    "Shown as the mean absolute error and the average signed bias (positive = too optimistic).",
+                    "Shown as the mean absolute error, and whether the estimates ran too high or too low on average.",
                 "${prep.count} forecasts; $pending still pending. A charge or a gap before a horizon removes that horizon from grading.")
         }
     }
@@ -959,7 +949,7 @@ class StatsActivity : StyledActivity() {
             evidence("Entries saved on this phone: detected OS and app updates, and the ones you add.",
                 "Idle drain in screen-off stretches before vs after the change (Welch interval). OS updates skip the first " +
                     "${prep.settleHours} h while the phone re-indexes. Cellular or Always-On Display shifts are flagged.",
-                "Up to 14 stretches each side. 3+ per side is preliminary, 7+ established. Long-press an entry to delete it.")
+                "Up to 14 stretches each side. 3+ per side is preliminary, 7+ established.")
         }
     }
 
@@ -1231,11 +1221,6 @@ class StatsActivity : StyledActivity() {
         }
         return java.text.SimpleDateFormat(pattern, Locale.getDefault()).format(Date(ms))
     }
-    /** Metric, like the kilograms beside it. */
-    private fun height(m: Double) = if (m >= 1000) "${f1(m / 1000)} km" else "${fmt(m)} m"
-
-    /** Miles, like the "300 Wh per mile" beside it; feet under a tenth of a mile. */
-    private fun distance(m: Double) = if (m >= 160.9) "${f1(m / 1609.0)} mi" else "${fmt(m * 3.281)} ft"
     private fun hoursOrMinutes(h: Double) = if (h < 1.5) "${fmt(h * 60)} min" else durationHours(h)
     private fun hourName(h: Int) = when (h) { 0 -> "midnight"; 12 -> "noon"; in 1..11 -> "$h AM"; else -> "${h - 12} PM" }
 }

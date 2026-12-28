@@ -85,3 +85,36 @@ internal fun batteryLifeStartLabel(startMs: Long, nowMs: Long, locale: Locale, z
     val pattern = if (nowMs - startMs < 6 * 86_400_000L) "EEE ha" else "MMM d"
     return SimpleDateFormat(pattern, locale).apply { timeZone = zone }.format(startMs).uppercase(locale)
 }
+
+/** A signed average error in plain words. It is predicted minus actual, so above zero means the estimates ran too high. */
+internal fun leanText(bias: Double?): String = when {
+    bias == null || !bias.isFinite() -> "lean unknown"
+    kotlin.math.abs(bias) < 0.05 -> "no lean either way"
+    bias > 0 -> String.format(Locale.US, "%.1f too high on average", bias)
+    else -> String.format(Locale.US, "%.1f too low on average", -bias)
+}
+
+/** Miles, like the "300 Wh per mile" beside it; feet under a tenth of a mile. */
+internal fun roadDistanceText(meters: Double): String =
+    if (meters >= 160.9) String.format(Locale.US, "%.1f mi", meters / 1609.0)
+    else String.format(Locale.getDefault(), "%,d ft", Math.round(meters * 3.281))
+
+/** Metric, like the kilograms beside it. */
+internal fun liftHeightText(meters: Double): String =
+    if (meters >= 1000) String.format(Locale.US, "%.1f km", meters / 1000)
+    else String.format(Locale.getDefault(), "%,d m", Math.round(meters))
+
+/** The charger-loss note belongs to both sentences, whether or not a rate is set. */
+internal fun costCaption(rate: String, rateIsSet: Boolean): String =
+    (if (rateIsSet) "At $rate\u00a2 per kWh, the rate you set."
+    else "At $rate\u00a2 per kWh, the U.S. average home price. Set your own rate from your bill.") +
+        " Battery side only; charger losses add roughly 15\u201320% at the wall."
+
+/** The unit of the numbers on a graph's axis; null where each number already carries it. */
+internal fun graphUnit(metric: BatteryGraph.Metric): String? = when (metric) {
+    BatteryGraph.Metric.PERCENT -> null
+    BatteryGraph.Metric.VOLTAGE -> "mV"
+    BatteryGraph.Metric.CURRENT -> "mA"
+    BatteryGraph.Metric.POWER -> "W"
+    BatteryGraph.Metric.TEMP -> "\u00b0C"
+}

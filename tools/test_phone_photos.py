@@ -399,6 +399,24 @@ class PhotoPage(PhotosTest, base.Page):
         self.assertEqual(1, len(self.files()))
         self.assertIn("Stopped. Copied and checked 1 new file.", self.get("/toolkit/photos")[1])
 
+    def test_a_copy_that_left_files_behind_does_not_call_itself_finished(self):
+        dashboard = sys.modules["mac_dashboard"]
+        job = mock.Mock(message=None, copied=3, already=0, failed=2, left_out=0, videos=False)
+        self.assertEqual("The copy ran to the end. Copied and checked 3 new files. 2 files could not be copied. "
+                         "Press Copy photos again to try the ones that failed.", dashboard.photos_done(job))
+        job.left_out = 1  # The next step stays last.
+        self.assertTrue(dashboard.photos_done(job).endswith(
+            "2 files could not be copied. 1 video left out. Press Copy photos again to try the ones that failed."))
+        job.videos, job.left_out = True, 0  # The retry has to include videos, or a video that failed is never tried again.
+        self.assertTrue(dashboard.photos_done(job).endswith("Press Copy photos and videos again to try the ones that failed."))
+        job.failed = 0
+        self.assertEqual("The copy is finished. Copied and checked 3 new files.", dashboard.photos_done(job))
+        job.message, job.failed = "Stopped.", 1
+        said = dashboard.photos_done(job)
+        self.assertTrue(said.startswith("Stopped. ") and said.endswith("Start again to carry on with the rest."), said)
+        self.assertIn("1 file could not be copied.", said)
+        self.assertNotIn("Press Copy photos", said)
+
     def test_a_second_tap_on_copy_is_not_called_out_of_date(self):
         page = self.get("/toolkit/photos")[1]
         action, token = re.search(r"action='([^']+)'><input type=hidden name=token value='([^']+)'><button class=btn>"

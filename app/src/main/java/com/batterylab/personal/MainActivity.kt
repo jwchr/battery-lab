@@ -319,15 +319,15 @@ class MainActivity : StyledActivity() {
             val metricChips = mutableListOf<TextView>()
             fun paintChips() = metricChips.forEach { c ->
                 val on = c.tag == graph.metric
-                c.background = rounded(if (on) Palette.tint else Color.TRANSPARENT, 14, Palette.cardStroke)
+                c.tapPill(rounded(if (on) Palette.tint else Color.TRANSPARENT, 14, Palette.cardStroke))
                 c.setTextColor(if (on) Palette.tintInk else Palette.quiet)
             }
-            val metricRow = LinearLayout(this@MainActivity).apply { setPadding(0, dp(6), 0, dp(2)) }
+            val metricRow = LinearLayout(this@MainActivity)
             for (m in BatteryGraph.Metric.values()) {
                 if (m != BatteryGraph.Metric.PERCENT && !graph.available(m)) continue
                 metricRow.addView(TextView(this@MainActivity).apply {
                     text = m.label; tag = m; textSize = 12f; typeface = medium
-                    setPadding(dp(10), dp(5), dp(10), dp(5))
+                    setPadding(dp(10), 0, dp(10), 0)
                     setOnClickListener { graph.metric = m; paintChips() }
                 }.also { metricChips += it }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(6) })
             }
@@ -620,10 +620,10 @@ class MainActivity : StyledActivity() {
         textSize = 11.5f
         typeface = medium
         setTextColor(ink)
-        setPadding(dp(10), dp(5), dp(10), dp(5))
-        background = android.graphics.drawable.RippleDrawable(
+        setPadding(dp(10), 0, dp(10), 0)
+        tapPill(android.graphics.drawable.RippleDrawable(
             android.content.res.ColorStateList.valueOf(Color.argb(40, 36, 69, 107)),
-            rounded(Color.argb(215, 255, 253, 248), 14, Palette.cardStroke), null)
+            rounded(Color.argb(215, 255, 253, 248), 14, Palette.cardStroke), null))
         contentDescription = "Check interval: $words. Tap to change."
         setOnClickListener { v ->
             android.widget.PopupMenu(this@MainActivity, v).apply {
@@ -681,19 +681,17 @@ class MainActivity : StyledActivity() {
             addView(LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(14), 0, dp(6), 0)
-                // Name and status pill share one line to keep each device row compact.
-                addView(LinearLayout(this@MainActivity).apply {
-                    gravity = android.view.Gravity.CENTER_VERTICAL
+                // Name and status pill share one line to keep each device row compact, unless large text needs two.
+                addView(ChipRow(this@MainActivity, chipGap = dp(8), lineGap = dp(2)).apply {
                     addView(TextView(this@MainActivity).apply {
                         text = name; textSize = 17f; typeface = medium; setTextColor(ink)
-                        maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
-                    }, LinearLayout.LayoutParams(-2, -2, 0f))
+                    })
                     addView(TextView(this@MainActivity).apply {
                         text = status; textSize = 11f; typeface = medium; letterSpacing = 0.04f
-                        setTextColor(statusColor); maxLines = 1
+                        setTextColor(statusColor)
                         setPadding(dp(8), dp(3), dp(8), dp(3))
                         background = rounded(Color.argb(28, Color.red(statusColor), Color.green(statusColor), Color.blue(statusColor)), 6)
-                    }, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(8) })
+                    })
                 }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
                 addView(TextView(this@MainActivity).apply {
                     text = if (last != null && !fresh) "Last seen $seenAt at ${last.percent}%" else buildList {

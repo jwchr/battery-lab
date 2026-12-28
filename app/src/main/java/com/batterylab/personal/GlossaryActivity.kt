@@ -4,7 +4,6 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Bundle
 import android.widget.LinearLayout
-import android.widget.TextView
 
 /** A read-only guide to Stats. Opening it does not load history or start any collection. */
 class GlossaryActivity : StyledActivity() {
@@ -13,13 +12,7 @@ class GlossaryActivity : StyledActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setUpPage()
-        body.addView(TextView(this).apply {
-            text = "←  Back"
-            textSize = 14f; typeface = medium; setTextColor(ink)
-            setPadding(dp(14), dp(8), dp(16), dp(8))
-            background = rounded(Color.argb(215, 255, 253, 248), 14, Palette.cardStroke)
-            setOnClickListener { finish() }
-        }, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(12) })
+        addBackPill()
         body.addView(label("Glossary", 28f, ink, bold = true).apply {
             typeface = Typeface.create("sans-serif", Typeface.BOLD)
         })

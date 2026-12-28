@@ -182,13 +182,7 @@ class StatsActivity : StyledActivity() {
     }
 
     private fun renderTitle() {
-        body.addView(TextView(this).apply {
-            text = "←  Back"
-            textSize = 14f; typeface = medium; setTextColor(ink)
-            setPadding(dp(14), dp(8), dp(16), dp(8))
-            background = rounded(Color.argb(215, 255, 253, 248), 14, Palette.cardStroke)
-            setOnClickListener { finish() }
-        }, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(12) })
+        addBackPill()
         body.addView(TextView(this).apply {
             text = "Stats for the curious."
             textSize = 28f; typeface = Typeface.create("sans-serif", Typeface.BOLD); letterSpacing = -0.02f
@@ -196,7 +190,7 @@ class StatsActivity : StyledActivity() {
         })
         body.addView(makeButton("Glossary: what every number means") {
             startActivity(Intent(this, GlossaryActivity::class.java))
-        }, LinearLayout.LayoutParams(-1, dp(48)).apply { bottomMargin = dp(14) })
+        }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
     }
 
     private fun show(l: Loaded) {
@@ -548,7 +542,7 @@ class StatsActivity : StyledActivity() {
                 Tile(roadDistanceText(wh / EV_WH_PER_METER), "in an electric car", "at about 300 Wh per mile", "\uD83D\uDE97"),
             ))
             addView(makeButton(if (prep.rateIsSet) "Change your rate" else "Set your rate") { askRate(prep.rate, prep.rateIsSet) },
-                LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(12) })
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
         }
         section("Where it comes from", "What it takes to make ${f1(wh)} Wh.",
             "If all of it came from one source. Rough US averages, before charger losses.").apply {
@@ -638,7 +632,7 @@ class StatsActivity : StyledActivity() {
             val candidates = prep.candidates
             if (candidates.isNotEmpty() || (prep.hidden ?: 0) > 0)
                 addView(makeButton("Hide apps from this list") { askHide(candidates, prep.labels, prep.hidden) },
-                    LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(12) })
+                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
             evidence("Phone readings plus Android's app history: which app was on screen, and foreground services.",
                 "Drop beyond the idle rate while each app was on screen. " +
                     (if (d.usedCounter) "Measured with the charge counter (mAh), so it isn't limited to 1% steps. "
@@ -849,6 +843,7 @@ class StatsActivity : StyledActivity() {
             holder.removeAllViews()
             holder.addView(chipRow(*listOf(8, 12, 18, 24).map { h ->
                 chip("$h h", if (h == targetHours) Palette.navy else Palette.track).apply {
+                    tapPill(background)
                     setOnClickListener { targetHours = h; fill() }
                 }
             }.toTypedArray()))
@@ -945,7 +940,7 @@ class StatsActivity : StyledActivity() {
             olderNote(prep.total, entries.size, "entries", "They are kept and in every backup.")?.let {
                 addView(label(it, 11.5f, Palette.quiet).apply { setPadding(0, dp(10), 0, 0) }) }
             addView(makeButton("Add a change or note") { askJournal() },
-                LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(12) })
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
             evidence("Entries saved on this phone: detected OS and app updates, and the ones you add.",
                 "Idle drain in screen-off stretches before vs after the change (Welch interval). OS updates skip the first " +
                     "${prep.settleHours} h while the phone re-indexes. Cellular or Always-On Display shifts are flagged.",
@@ -1040,7 +1035,7 @@ class StatsActivity : StyledActivity() {
                 }
             }
             addView(makeButton("Share this list (no IDs or names)") { shareCapabilities(rows) },
-                LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(12) })
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
             evidence("Checked once a day from the last 14 days of readings.",
                 "A field is “recorded” when non-empty values were actually stored; the step is the smallest change seen. " +
                     "Watch and Ring battery stats use only percent and charging state; other battery fields are not measured.",

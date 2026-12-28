@@ -175,12 +175,20 @@ abstract class StyledActivity : Activity() {
             setPadding(dp(20), dp(18), dp(20), dp(20))
             background = rounded(fill, 20, Palette.cardStroke)
             elevation = dp(2).toFloat()
+            // Tap areas at the card's edges reach a little into its padding.
+            clipToPadding = false
         }
         card.addView(LinearLayout(this).apply {
             gravity = android.view.Gravity.CENTER_VERTICAL
             iconFor(eyebrow)?.let { addView(iconBadge(it), LinearLayout.LayoutParams(dp(30), dp(30)).apply { rightMargin = dp(10) }) }
-            addView(eyebrow(eyebrow), LinearLayout.LayoutParams(0, -2, 1f))
+            addView(eyebrow(eyebrow).apply {
+                // Makes up for the negative margins below, so a heading that wraps in large text stays clear.
+                if (tagView != null) setPadding(0, dp(8), 0, dp(8))
+            }, LinearLayout.LayoutParams(0, -2, 1f))
             if (tagView != null) addView(tagView) else if (tag != null) addView(tag(tag))
+        }, LinearLayout.LayoutParams(-1, -2).apply {
+            // A pill you can tap has empty touch area above and below it; keep the card's spacing.
+            if (tagView != null) { topMargin = -dp(8); bottomMargin = -dp(8) }
         })
         if (title != null) card.addView(TextView(this).apply {
             text = title
@@ -200,7 +208,9 @@ abstract class StyledActivity : Activity() {
         val fg = if (primary) Color.WHITE else Palette.tintInk
         return LinearLayout(this).apply {
             gravity = android.view.Gravity.CENTER_VERTICAL
-            setPadding(dp(16), 0, dp(14), 0)
+            // Grows past 48dp when a label wraps in large text.
+            minimumHeight = dp(48)
+            setPadding(dp(16), dp(10), dp(14), dp(10))
             background = android.graphics.drawable.RippleDrawable(
                 android.content.res.ColorStateList.valueOf(Color.argb(40, 36, 69, 107)),
                 rounded(if (primary) Palette.navy else Palette.tint, 10), null)
@@ -220,7 +230,7 @@ abstract class StyledActivity : Activity() {
 
     protected fun LinearLayout.button(text: String, primary: Boolean = false, onClick: () -> Unit): View {
         val button = makeButton(text, primary, onClick)
-        addView(button, LinearLayout.LayoutParams(-1, dp(46)).apply {
+        addView(button, LinearLayout.LayoutParams(-1, -2).apply {
             topMargin = dp(8)
         })
         return button
@@ -258,6 +268,29 @@ abstract class StyledActivity : Activity() {
         this.text = s
     }
 
+    /**
+     * Makes a small pill easy to tap: the touch area is at least 48dp tall, while [pill] is drawn
+     * 8dp in from its top and bottom so it still looks small. Set the side padding first.
+     */
+    protected fun TextView.tapPill(pill: android.graphics.drawable.Drawable) {
+        val left = paddingLeft
+        val right = paddingRight
+        minHeight = dp(48)
+        gravity = android.view.Gravity.CENTER_VERTICAL
+        // Setting an inset background replaces the padding, so the padding is set after it.
+        background = android.graphics.drawable.InsetDrawable(pill, 0, dp(8), 0, dp(8))
+        setPadding(left, dp(12), right, dp(12))
+    }
+
+    /** The "Back" pill at the top of a screen. */
+    protected fun addBackPill() = body.addView(TextView(this).apply {
+        text = "←  Back"
+        textSize = 14f; typeface = medium; setTextColor(ink)
+        setPadding(dp(14), 0, dp(16), 0)
+        tapPill(rounded(Color.argb(215, 255, 253, 248), 14, Palette.cardStroke))
+        setOnClickListener { finish() }
+    }, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(4) })
+
     /** Full-width device heading: a band in the device's color with a tiny icon and white name. */
     protected fun deviceBanner(name: String, color: Int) = LinearLayout(this).apply {
         gravity = android.view.Gravity.CENTER_VERTICAL
@@ -274,9 +307,13 @@ abstract class StyledActivity : Activity() {
         layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12); bottomMargin = dp(2) }
     }
 
-    protected fun chipRow(vararg chips: View) = LinearLayout(this).apply {
-        setPadding(0, dp(10), 0, dp(6))
-        chips.forEach { addView(it, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) }) }
+    protected fun chipRow(vararg chips: View): View {
+        // Chips you can tap already have 8dp of empty touch area above and below.
+        val tappable = chips.any { it.isClickable }
+        return ChipRow(this, chipGap = dp(8), lineGap = if (tappable) 0 else dp(8)).apply {
+            if (tappable) setPadding(0, dp(2), 0, 0) else setPadding(0, dp(10), 0, dp(6))
+            chips.forEach { addView(it) }
+        }
     }
 
     /** One stat tile: a big value, its label, an optional caption and an optional emoji on top. */
@@ -325,13 +362,15 @@ abstract class StyledActivity : Activity() {
         addView(TextView(this@StyledActivity).apply {
             text = "\u24d8  How this is worked out"
             textSize = 12f; typeface = medium; setTextColor(Palette.tintInk)
-            setPadding(0, dp(12), 0, 0)
+            minHeight = dp(48)
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(0, dp(10), 0, dp(10))
             setOnClickListener {
                 android.app.AlertDialog.Builder(this@StyledActivity).setTitle("How this is worked out")
                     .setMessage("SOURCE\n$source\n\nFORMULA\n$formula\n\nCOVERAGE\n$coverage")
                     .setPositiveButton("OK", null).show()
             }
-        })
+        }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = -dp(10) })
     }
 
     protected fun hairline() = View(this).apply { setBackgroundColor(Palette.hairline) }

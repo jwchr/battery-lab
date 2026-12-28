@@ -432,7 +432,8 @@ class RfLabActivity : StyledActivity() {
                     isEnabled = primary != null && !stopRequested &&
                         (primary.action !is GuideSteps.Action.Start || !rf.running)
                     alpha = if (isEnabled) 1f else 0.45f
-                }, LinearLayout.LayoutParams(-1, dp(64)).apply { topMargin = dp(8) })
+                    minimumHeight = dp(64)
+                }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
                 page.secondary?.let { secondary ->
                     button(secondary.label) { guideTap(secondary.action) }
                 }
@@ -627,7 +628,7 @@ class RfLabActivity : StyledActivity() {
         chip(text, if (selected) Palette.navy else if (enabled) Palette.track else Palette.hairline).apply {
             if (!enabled) setTextColor(Palette.quiet)
             if (selected) typeface = medium
-            isClickable = true
+            tapPill(background)
             setOnClickListener { onClick() }
         }
 
@@ -1177,7 +1178,7 @@ class RfLabActivity : StyledActivity() {
             addView(makeButton("Import a session (.zip)") { pickImport() }.apply {
                 isEnabled = archiveActionsEnabled()
                 alpha = if (isEnabled) 1f else 0.45f
-            }, LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(8) })
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
             if (count > 0) button("Delete all sessions") { confirmDeleteAll() }
         }
     }

@@ -14,9 +14,9 @@ class PersistenceTestRunner : Instrumentation() {
     override fun onStart() {
         BatteryStorePersistenceTest.context = targetContext
         val result = JUnitCore().apply { addListener(StatusReporter(this@PersistenceTestRunner)) }
-            .run(BatteryStorePersistenceTest::class.java)
+            .run(BatteryStorePersistenceTest::class.java, ChipRowTest::class.java)
         finish(if (result.wasSuccessful()) Activity.RESULT_OK else Activity.RESULT_CANCELED, Bundle().apply {
-            putString("stream", "\nPersistence: ${result.runCount} tests, ${result.failureCount} failures\n" +
+            putString("stream", "\nOn device: ${result.runCount} tests, ${result.failureCount} failures\n" +
                 result.failures.joinToString("\n") { it.trace })
         })
     }

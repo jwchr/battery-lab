@@ -182,13 +182,7 @@ class StatsActivity : StyledActivity() {
     }
 
     private fun renderTitle() {
-        body.addView(TextView(this).apply {
-            text = "←  Back"
-            textSize = 14f; typeface = medium; setTextColor(ink)
-            setPadding(dp(14), dp(8), dp(16), dp(8))
-            background = rounded(Color.argb(215, 255, 253, 248), 14, Palette.cardStroke)
-            setOnClickListener { finish() }
-        }, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(12) })
+        addBackPill()
         body.addView(TextView(this).apply {
             text = "Stats for the curious."
             textSize = 28f; typeface = Typeface.create("sans-serif", Typeface.BOLD); letterSpacing = -0.02f
@@ -849,6 +843,7 @@ class StatsActivity : StyledActivity() {
             holder.removeAllViews()
             holder.addView(chipRow(*listOf(8, 12, 18, 24).map { h ->
                 chip("$h h", if (h == targetHours) Palette.navy else Palette.track).apply {
+                    tapPill(background)
                     setOnClickListener { targetHours = h; fill() }
                 }
             }.toTypedArray()))

@@ -422,7 +422,7 @@ class StatsActivity : StyledActivity() {
         section("Drain spread", "How much your drain rate swings from one stretch to the next.", "Each observed " +
             "stretch of discharge from the last 30 days (at least an hour and 4 points, the same stretches as Over time) " +
             "gives one rate in percent per hour. Typical is the median; the range runs from the 10th to the 90th " +
-            "percentile, each the value at position ceil(p × n / 100) of the sorted rates. Needs at least " +
+            "percentile. Needs at least " +
             "${DrainSpreadMath.MIN_STRETCHES} stretches.").apply {
             devices.forEachIndexed { i, (_, name, color) ->
                 val d = spread[i] ?: return@forEachIndexed
@@ -540,14 +540,12 @@ class StatsActivity : StyledActivity() {
         val cents = wh / 1000 * rate
         val fullCharge = prep.fullCharge
         section("What it costs", "${money(cents)} of electricity so far.",
-            if (prep.rateIsSet) "At ${f1(rate)}\u00a2 per kWh, the rate you set." else
-                "At ${f1(rate)}\u00a2 per kWh, the U.S. average home price. Set your own rate from your bill." +
-                    " Battery side only; charger losses add roughly 15\u201320% at the wall.").apply {
+            costCaption(f1(rate), prep.rateIsSet)).apply {
             addTileList(listOfNotNull(
                 Tile(money(fullCharge / 1000 * rate), "per full charge", "${f1(fullCharge)} Wh", "\uD83D\uDCB5"),
                 if (days >= 1.0) Tile(money(cents / days * 365), "a year at this pace", "for the phone", "\uD83D\uDCC6") else null,
                 Tile(hoursOrMinutes(wh / 1000 / FRIDGE_KWH_PER_DAY * 24), "of a fridge", "a typical fridge uses about 1.5 kWh a day", "\uD83E\uDDCA"),
-                Tile(distance(wh / EV_WH_PER_METER), "in an electric car", "at about 300 Wh per mile", "\uD83D\uDE97"),
+                Tile(roadDistanceText(wh / EV_WH_PER_METER), "in an electric car", "at about 300 Wh per mile", "\uD83D\uDE97"),
             ))
             addView(makeButton(if (prep.rateIsSet) "Change your rate" else "Set your rate") { askRate(prep.rate, prep.rateIsSet) },
                 LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(12) })
@@ -579,8 +577,8 @@ class StatsActivity : StyledActivity() {
             ))
             eyebrowRow("Muscle power")
             addTileList(listOf(
-                Tile(distance(wh * 3600 / (7 * G)), "bowling-ball lift", "how high it could lift a 7 kg ball", "\uD83C\uDFB3"),
-                Tile(distance(wh * 3600 / (CAR_KG * G)), "car lift", "raising a 1,500 kg car straight up", "\uD83D\uDE99"),
+                Tile(liftHeightText(wh * 3600 / (7 * G)), "bowling-ball lift", "how high it could lift a 7 kg ball", "\uD83C\uDFB3"),
+                Tile(liftHeightText(wh * 3600 / (CAR_KG * G)), "car lift", "raising a 1,500 kg car straight up", "\uD83D\uDE99"),
                 Tile(fmt(wh * 3600 / (PERSON_KG * G * FLOOR_M)), "flights of stairs", "a 75 kg person, 3 m a floor, pure lifting work", "\uD83E\uDE9C"),
                 Tile(f1(wh / BANANA_WH), "bananas", "of food energy, 105 Calories each", "\uD83C\uDF4C"),
             ))
@@ -634,7 +632,7 @@ class StatsActivity : StyledActivity() {
             top.forEach { a -> addView(appRow(prep.labels[a.app] ?: a.app, a.percent / most,
                 "${f1(a.percent / d.totalDrop * 100)}%", listOfNotNull("${f1(a.foregroundHours)} h",
                     a.mahUsed?.let { "${fmt(it)} mAh" }, a.activeWatts?.let { String.format(Locale.US, "%.1f W", it) },
-                    a.backgroundServiceHours.takeIf { it >= 0.1 }?.let { "+${f1(it)} h bg" }).joinToString(" \u00b7 "))) }
+                    a.backgroundServiceHours.takeIf { it >= 0.1 }?.let { "+${f1(it)} h in background" }).joinToString(" \u00b7 "))) }
             if (top.isNotEmpty()) addView(label("Share of all battery lost, beyond idle drain, while the app was on screen; then its screen time.",
                 11.5f, Palette.quiet).apply { setPadding(0, dp(8), 0, 0) })
             val candidates = prep.candidates
@@ -645,7 +643,7 @@ class StatsActivity : StyledActivity() {
                 "Drop beyond the idle rate while each app was on screen. " +
                     (if (d.usedCounter) "Measured with the charge counter (mAh), so it isn't limited to 1% steps. "
                     else "Measured in 1% steps. ") + "W = mAh \u00d7 voltage \u00f7 hours on screen.",
-                "Last ${f1(spanDays)} days. Apps you hid count as Other. \u201cbg\u201d is time the app ran a visible background service.")
+                "Last ${f1(spanDays)} days. Apps you hid count as Other. \u201cin background\u201d is time the app ran a visible background service.")
         }
     }
 
@@ -716,15 +714,15 @@ class StatsActivity : StyledActivity() {
                 for (h in card) {
                     if (h.n == 0 && h.androidN == 0) continue
                     addView(label("${h.hours} hours ahead", 13f, ink, bold = true).apply { setPadding(0, dp(6), 0, dp(2)) })
-                    addView(label("Battery Lab: off by ${na(h.labMae, " pts")} (bias ${na(h.labBias, "")}, n=${h.n})" +
-                        (if (h.androidN > 0) "\nAndroid: off by ${na(h.androidMae, " pts")} (bias ${na(h.androidBias, "")}, n=${h.androidN})" +
+                    addView(label("Battery Lab: off by ${na(h.labMae, " pts")} (${leanText(h.labBias)}, ${h.n} checked)" +
+                        (if (h.androidN > 0) "\nAndroid: off by ${na(h.androidMae, " pts")} (${leanText(h.androidBias)}, ${h.androidN} checked)" +
                             (if (h.androidN < h.n) "\nOn those same ${h.androidN}, Battery Lab: off by ${na(h.pairedLabMae, " pts")}" else "") else ""),
                         12.5f, Palette.body))
                 }
             }
             evidence("Forecasts stored on this phone, frozen when made, model ${prep.model}.",
                 "Error = predicted % − actual % at each horizon, interpolated between the readings around it. " +
-                    "Shown as the mean absolute error and the average signed bias (positive = too optimistic).",
+                    "Shown as the mean absolute error, and whether the estimates ran too high or too low on average.",
                 "${prep.count} forecasts; $pending still pending. A charge or a gap before a horizon removes that horizon from grading.")
         }
     }
@@ -917,7 +915,7 @@ class StatsActivity : StyledActivity() {
     private fun renderJournal(prep: StatsPrecomputer.Journal, now: Long) {
         val entries = prep.rows
         section("Change journal", "What changed, and did it matter?",
-            "Battery Lab notes software updates by itself. Add your own changes so their effect on idle drain can be checked.").apply {
+            "Battery Lab notes software updates by itself. Add your own changes so their effect on idle drain can be checked. Long-press an entry to delete it.").apply {
             if (entries.isEmpty()) addView(label("Nothing yet.", 12.5f, Palette.quiet).apply { setPadding(0, dp(8), 0, 0) })
             entries.forEach { row ->
                 val e = row.entry
@@ -951,7 +949,7 @@ class StatsActivity : StyledActivity() {
             evidence("Entries saved on this phone: detected OS and app updates, and the ones you add.",
                 "Idle drain in screen-off stretches before vs after the change (Welch interval). OS updates skip the first " +
                     "${prep.settleHours} h while the phone re-indexes. Cellular or Always-On Display shifts are flagged.",
-                "Up to 14 stretches each side. 3+ per side is preliminary, 7+ established. Long-press an entry to delete it.")
+                "Up to 14 stretches each side. 3+ per side is preliminary, 7+ established.")
         }
     }
 
@@ -1223,7 +1221,6 @@ class StatsActivity : StyledActivity() {
         }
         return java.text.SimpleDateFormat(pattern, Locale.getDefault()).format(Date(ms))
     }
-    private fun distance(m: Double) = if (m >= 1000) "${f1(m / 1000)} km" else "${fmt(m)} m"
     private fun hoursOrMinutes(h: Double) = if (h < 1.5) "${fmt(h * 60)} min" else durationHours(h)
     private fun hourName(h: Int) = when (h) { 0 -> "midnight"; 12 -> "noon"; in 1..11 -> "$h AM"; else -> "${h - 12} PM" }
 }

@@ -95,7 +95,8 @@ def saved(kind=None):
     except FileNotFoundError:
         return []
     except (OSError, ValueError, TypeError, KeyError, phone.PhoneError):
-        raise Refused("The undo list on this Mac can't be read, so nothing was changed.") from None
+        raise Refused("The undo list on this Mac can't be read, so nothing was changed. "
+                      "Ask the Battery Lab chat to look at it.") from None
     return [entry for entry in entries if kind in (None, entry["kind"])]
 
 

@@ -285,11 +285,14 @@ def size(items):
 
 def photos_done(job):
     """What the last copy did, with everything it left out."""
-    parts = [job.message or "The copy is finished.", f"Copied and checked {count(job.copied, 'new file')}."]
+    # "Finished" beside "could not be copied" reads as if nothing is left to do.
+    done = "The copy went through every file." if job.failed else "The copy is finished."
+    parts = [job.message or done, f"Copied and checked {count(job.copied, 'new file')}."]
     if job.already:
         parts.append(f"{count(job.already, 'file')} {'was' if job.already == 1 else 'were'} already on the Mac.")
     if job.failed:
-        parts.append(f"{count(job.failed, 'file')} could not be copied.")
+        parts.append(f"{count(job.failed, 'file')} could not be copied."
+                     + ("" if job.message else " Press Copy photos again to try the rest."))
     if job.left_out:
         parts.append(f"{count(job.left_out, 'video')} left out.")
     if job.message:

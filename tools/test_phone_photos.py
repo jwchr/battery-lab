@@ -399,6 +399,18 @@ class PhotoPage(PhotosTest, base.Page):
         self.assertEqual(1, len(self.files()))
         self.assertIn("Stopped. Copied and checked 1 new file.", self.get("/toolkit/photos")[1])
 
+    def test_a_copy_that_left_files_behind_does_not_call_itself_finished(self):
+        dashboard = sys.modules["mac_dashboard"]
+        job = mock.Mock(message=None, copied=3, already=0, failed=2, left_out=0)
+        self.assertEqual("The copy went through every file. Copied and checked 3 new files. 2 files could not be copied. "
+                         "Press Copy photos again to try the rest.", dashboard.photos_done(job))
+        job.failed = 0
+        self.assertEqual("The copy is finished. Copied and checked 3 new files.", dashboard.photos_done(job))
+        job.message, job.failed = "Stopped.", 1
+        said = dashboard.photos_done(job)
+        self.assertTrue(said.startswith("Stopped. ") and said.endswith("Start again to carry on with the rest."), said)
+        self.assertNotIn("Press Copy photos again", said)
+
     def test_a_second_tap_on_copy_is_not_called_out_of_date(self):
         page = self.get("/toolkit/photos")[1]
         action, token = re.search(r"action='([^']+)'><input type=hidden name=token value='([^']+)'><button class=btn>"

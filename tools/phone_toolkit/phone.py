@@ -168,7 +168,8 @@ def _keep_server():
                          "restarts: ask the Battery Lab chat to start it.")
     own = re.search(rb"version \d+\.\d+\.(\d+)", _adb("version", timeout=20).stdout)
     if own is None or int(own.group(1)) != running:
-        raise PhoneError("Another version of the adb helper is running on this Mac, so the phone was not read.")
+        raise PhoneError("Another version of the adb helper is running on this Mac, so the phone was not read. "
+                         "Ask the Battery Lab chat to restart it.")
 
 
 def find():
@@ -205,5 +206,5 @@ def read(serial, name):
     # None of these reads is ever silent or prints to stderr when it works, not even one that finds nothing.
     if result.returncode != 0 or result.stderr.strip() or not text or re.search(
             r"^(Error|Security exception|Permission Denial|Can't find service)", text[:400], re.M):
-        raise PhoneError("The phone did not allow or could not finish this reading.")
+        raise PhoneError("The phone did not allow or could not finish this reading. Try again in a moment.")
     return text

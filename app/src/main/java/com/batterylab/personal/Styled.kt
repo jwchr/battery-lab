@@ -307,10 +307,13 @@ abstract class StyledActivity : Activity() {
         layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12); bottomMargin = dp(2) }
     }
 
-    protected fun chipRow(vararg chips: View) = LinearLayout(this).apply {
+    protected fun chipRow(vararg chips: View): View {
         // Chips you can tap already have 8dp of empty touch area above and below.
-        if (chips.any { it.isClickable }) setPadding(0, dp(2), 0, 0) else setPadding(0, dp(10), 0, dp(6))
-        chips.forEach { addView(it, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) }) }
+        val tappable = chips.any { it.isClickable }
+        return ChipRow(this, chipGap = dp(8), lineGap = if (tappable) 0 else dp(8)).apply {
+            if (tappable) setPadding(0, dp(2), 0, 0) else setPadding(0, dp(10), 0, dp(6))
+            chips.forEach { addView(it) }
+        }
     }
 
     /** One stat tile: a big value, its label, an optional caption and an optional emoji on top. */

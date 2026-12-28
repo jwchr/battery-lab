@@ -681,19 +681,17 @@ class MainActivity : StyledActivity() {
             addView(LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(14), 0, dp(6), 0)
-                // Name and status pill share one line to keep each device row compact.
-                addView(LinearLayout(this@MainActivity).apply {
-                    gravity = android.view.Gravity.CENTER_VERTICAL
+                // Name and status pill share one line to keep each device row compact, unless large text needs two.
+                addView(ChipRow(this@MainActivity, chipGap = dp(8), lineGap = dp(2)).apply {
                     addView(TextView(this@MainActivity).apply {
                         text = name; textSize = 17f; typeface = medium; setTextColor(ink)
-                        maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
-                    }, LinearLayout.LayoutParams(-2, -2, 0f))
+                    })
                     addView(TextView(this@MainActivity).apply {
                         text = status; textSize = 11f; typeface = medium; letterSpacing = 0.04f
-                        setTextColor(statusColor); maxLines = 1
+                        setTextColor(statusColor)
                         setPadding(dp(8), dp(3), dp(8), dp(3))
                         background = rounded(Color.argb(28, Color.red(statusColor), Color.green(statusColor), Color.blue(statusColor)), 6)
-                    }, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(8) })
+                    })
                 }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
                 addView(TextView(this@MainActivity).apply {
                     text = if (last != null && !fresh) "Last seen $seenAt at ${last.percent}%" else buildList {

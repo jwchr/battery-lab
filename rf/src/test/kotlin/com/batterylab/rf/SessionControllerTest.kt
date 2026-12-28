@@ -187,6 +187,67 @@ class SessionControllerTest {
         assertTrue(events.rows.any { events.cell(it, "stream") == "flaky" && events.cell(it, "value") == Status.ERROR })
     }
 
+    /** Closes files of the running session under it, so the next write to disk fails as on full storage. */
+    private fun breakFiles(c: SessionController, name: String) {
+        fun field(o: Any, name: String): Any = o.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(o)
+        val writer = field(field(c, "active"), "writer")
+        val files = field(writer, name).let { if (it is Map<*, *>) it.values.toList() else listOf(it) }
+        files.forEach { (field(it!!, "stream") as java.io.OutputStream).close() }
+    }
+
+    private fun assertEndedInterrupted(c: SessionController, sch: FakeScheduler, id: String) {
+        assertFalse(c.running)
+        assertEquals(0, sch.pending())
+        assertEquals(StopReason.INTERRUPTED, c.snapshot()!!.stopReason)
+        val p = props(c.store.dir(id))
+        assertEquals(Keys.STATE_INTERRUPTED, p[Keys.STATE])
+        assertEquals(StopReason.INTERRUPTED, p[Keys.STOP_REASON])
+        assertTrue(c.start(simulated()) is StartResult.Started)
+        c.stop()
+    }
+
+    @Test fun aFlushThatFailsEndsTheSessionAsInterrupted() {
+        val (c, sch) = controller()
+        val r = c.start(simulated()) as StartResult.Started
+        sch.advanceSeconds(3.5)
+        assertTrue(c.running)
+        breakFiles(c, "obsOut")
+        sch.advanceSeconds(2.0)
+        assertEndedInterrupted(c, sch, r.id)
+    }
+
+    @Test fun aWriteThatFailsEndsTheSessionAndNeverReachesTheStream() {
+        val (c, sch) = controller()
+        val r = c.start(StartRequest(Scope.MY_LINKS, Provenance.SIMULATED, 20, streams = { listOf(MockBinaryStream(it)) }))
+            as StartResult.Started
+        // A folder where the data file belongs: every payload write fails, every other file still works.
+        assertTrue(File(c.store.dir(r.id), FileNames.bin("radar_points")).mkdir())
+        sch.advanceSeconds(1.5)
+        assertEndedInterrupted(c, sch, r.id)
+    }
+
+    @Test fun stoppingRightAfterAFailedWriteIsNotReportedAsComplete() {
+        val (c, sch) = controller()
+        val r = c.start(simulated()) as StartResult.Started
+        sch.advanceSeconds(3.5)
+        // Larger than the 16 KB buffer, so the marker is written to a closed file at once.
+        breakFiles(c, "eventsOut")
+        assertFalse(c.marker("x".repeat(20_000)))
+        c.stop()
+        assertEndedInterrupted(c, sch, r.id)
+    }
+
+    @Test fun aStartThatFailsPartwayLeavesNoSessionRunning() {
+        val root = newRoot()
+        var fail = true
+        val (c, sch) = controller(root, hooks = object : SessionHooks {
+            override fun started(scope: Scope, plannedS: Int) { if (fail) { fail = false; error("synthetic") } }
+            override fun ended(scope: Scope, actualS: Int) { }
+        })
+        assertEquals(StartResult.Refused("Could not start the session: IllegalStateException"), c.start(simulated()))
+        assertEndedInterrupted(c, sch, c.lastEndedId!!)
+    }
+
     @Test fun anUnfinishedFolderAtStartupIsMarkedInterruptedAndKept() {
         val root = newRoot()
         val (c, _) = controller(root)

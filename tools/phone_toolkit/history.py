@@ -40,6 +40,7 @@ DB, WAL = FILES = ("battery_lab.db", "battery_lab.db-wal")
 TABLES = {"readings", "experiments", "forecasts", "capability_probes", "probe_events", "context_journal"}
 GOOD = re.compile(r"phone-db-(\d{8}-\d{4}(?:\d\d)?)")
 CHECK = "-check-me"
+UNFINISHED = re.compile(r"\.partial-[a-z0-9_]{8}")  # What tempfile.mkdtemp makes in backup().
 SUMS = "checksums.txt"  # Saved with each backup. `shasum -a 256 -c checksums.txt` reads it too.
 KEEP_FREE = 1_000_000_000
 ALREADY = "today's backup is already there"
@@ -193,6 +194,8 @@ def backup(now=None):
         serial = phone.find()
         os.makedirs(ROOT, mode=0o700, exist_ok=True)
         os.chmod(ROOT, 0o700)
+        for name in filter(UNFINISHED.fullmatch, os.listdir(ROOT)):  # From a run that was cut off. Only one runs at a time.
+            shutil.rmtree(os.path.join(ROOT, name), ignore_errors=True)
         before = _facts(serial)
         size = sum(fact[0] for fact in before.values() if fact)
         if shutil.disk_usage(ROOT).free < size * 2 + KEEP_FREE:
@@ -247,7 +250,10 @@ def installed():
 
 
 def _launchctl(*args):
-    return subprocess.run(["/bin/launchctl", *args], capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
+    """launchctl's exit code, or None if it can't be run or gives no answer in 30 seconds."""
+    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+        return subprocess.run(["/bin/launchctl", *args], capture_output=True, timeout=30,
+                              stdin=subprocess.DEVNULL).returncode
 
 
 def start_job(label, agent, job):
@@ -258,10 +264,14 @@ def start_job(label, agent, job):
     domain = f"gui/{os.getuid()}"
     _launchctl("bootout", f"{domain}/{label}")
     for wait in (1, 2, 4, 0):  # macOS refuses the new job until the old one has finished closing.
-        if _launchctl("bootstrap", domain, agent).returncode == 0:
+        code = _launchctl("bootstrap", domain, agent)
+        if code == 0:
             return True
+        if code is None:
+            break
         time.sleep(wait)
     os.remove(agent)
+    _launchctl("bootout", f"{domain}/{label}")  # One that gave no answer may have been taken all the same.
     return False
 
 
@@ -283,9 +293,11 @@ def install():
 
 
 def remove():
-    _launchctl("bootout", f"gui/{os.getuid()}/{LABEL}")
+    answer = _launchctl("bootout", f"gui/{os.getuid()}/{LABEL}")
     with contextlib.suppress(FileNotFoundError):
         os.remove(AGENT)
+    if answer is None:
+        raise phone.PhoneError("macOS gave no answer, so the timed backup may run until the Mac restarts.")
 
 
 def main(arguments):

@@ -48,7 +48,7 @@ class HistoryTest(base.ToolkitTest):
             self.stack.enter_context(mock.patch.object(history, name, value))
         # Nothing here may reach the Mac's real timed jobs.
         self.launchctl = self.stack.enter_context(mock.patch.object(history, "_launchctl"))
-        self.launchctl.return_value.returncode = 0
+        self.launchctl.return_value = 0
         self.stack.enter_context(mock.patch.object(history.time, "sleep"))
         for name, text in {"run-as": RUN_AS, "stat": STAT, "sha256sum": SHA}.items():
             self.phone.write(f"bin/{name}", text, 0o755)
@@ -205,6 +205,16 @@ class Backup(HistoryTest):
         history.latest()
         self.assertEqual(before, {name: history.digest(os.path.join(folder, name)) for name in os.listdir(folder)})
 
+    def test_a_copy_that_was_cut_off_is_cleared_by_the_next_backup_and_nothing_else_is(self):
+        good = os.path.basename(history.backup(NOW - datetime.timedelta(days=1))[0])
+        for name in (".partial-ab_12cd3", ".partial-my own notes", "phone-db-20261201-0900-check-me"):
+            os.mkdir(os.path.join(self.root, name))
+            shutil.copyfile(os.path.join(self.data, history.DB), os.path.join(self.root, name, history.DB))
+        with history.lock():  # A backup that is running keeps its unfinished copy.
+            self.assertNothingKept(history.Later, "already running")
+        history.backup(NOW)
+        self.assertEqual([".partial-my own notes", "phone-db-20261201-0900-check-me", good, NAME], self.kept())
+
     def test_full_disk(self):
         with mock.patch.object(history.shutil, "disk_usage", return_value=mock.Mock(free=history.KEEP_FREE)):
             self.assertNothingKept(phone.PhoneError, "out of space")
@@ -301,17 +311,32 @@ class Job(HistoryTest):
         self.assertFalse(history.installed())
 
     def test_a_job_macos_refuses_is_not_shown_as_on(self):
-        self.launchctl.return_value.returncode = 5
+        self.launchctl.return_value = 5
         with self.assertRaisesRegex(phone.PhoneError, "not turned on"):
             history.install()
         self.assertFalse(history.installed())
 
     def test_turning_it_on_again_waits_for_the_old_job_to_close(self):
-        answers = [mock.Mock(returncode=code) for code in (0, 5, 5, 0)]  # bootout, then three tries
-        self.launchctl.side_effect = answers
+        self.launchctl.side_effect = [0, 5, 5, 0]  # bootout, then three tries
         history.install()
         self.assertTrue(history.installed())
         self.assertEqual(4, self.launchctl.call_count)
+
+    def test_no_answer_from_macos_leaves_nothing_that_could_start_later(self):
+        self.launchctl.side_effect = [0, None, 0]
+        with self.assertRaisesRegex(phone.PhoneError, "not turned on"):
+            history.install()
+        self.assertFalse(history.installed())
+        self.assertEqual(["bootout", "bootstrap", "bootout"], [call.args[0] for call in self.launchctl.call_args_list])
+        self.launchctl.side_effect = [None]
+        with self.assertRaisesRegex(phone.PhoneError, "may run until"):
+            history.remove()
+
+    def test_a_launchctl_that_hangs_is_no_answer(self):
+        self.stack.close()  # The real _launchctl.
+        for error in (subprocess.TimeoutExpired("launchctl", 30), FileNotFoundError()):
+            with mock.patch.object(history.subprocess, "run", side_effect=error):
+                self.assertIsNone(history._launchctl("print", "x"))
 
 
 class Button(HistoryTest, base.Page):

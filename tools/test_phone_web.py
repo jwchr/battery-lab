@@ -311,10 +311,10 @@ class Jobs(Folder):
         known = label in self.running
         if action == "bootstrap":
             self.running.add(label)
-            return mock.Mock(returncode=0)
+            return 0
         if action == "bootout":
             self.running.discard(label)
-        return mock.Mock(returncode=0 if known else 113)
+        return 0 if known else 113
 
     def job(self, label):
         with open(os.path.join(self.folder, "agents", f"{label}.plist"), "rb") as f:
@@ -386,16 +386,36 @@ class Jobs(Folder):
         self.assertEqual({web.PAGE, web.TUNNEL}, self.running)
         web.remove()
         self.assertEqual((set(), []), (self.running, os.listdir(os.path.join(self.folder, "agents"))))
-        with mock.patch.object(history, "_launchctl", return_value=mock.Mock(returncode=0)):
+        with mock.patch.object(history, "_launchctl", return_value=0):
             self.assertRaisesRegex(web.Problem, "tunnel is still running.*page is still running", web.remove)
 
     def test_a_tunnel_that_will_not_stop_still_lets_the_page_stop(self):
-        web.install_page()
+        real = os.remove
 
-        def stuck(action, target, agent=None):
-            return mock.Mock(returncode=0) if target.endswith(web.TUNNEL) else self.launchctl(action, target, agent)
-        with mock.patch.object(history, "_launchctl", stuck):
-            self.assertRaisesRegex(web.Problem, "tunnel is still running", web.remove)
+        def refused(path):
+            if web.TUNNEL in path:
+                raise PermissionError(1, "no", path)
+            real(path)
+        for answer, remove, said in ((0, real, "tunnel is still running"), (None, real, "no answer"),
+                                     (113, refused, "tunnel may still be running .PermissionError.")):
+            with self.subTest(said):
+                web.install_page()
+
+                def stuck(action, target, agent=None):
+                    return answer if target.endswith(web.TUNNEL) else self.launchctl(action, target, agent)
+                with mock.patch.object(history, "_launchctl", stuck), mock.patch.object(web.os, "remove", remove):
+                    self.assertRaisesRegex(web.Problem, said, web.remove)
+                self.assertEqual((set(), []), (self.running, os.listdir(os.path.join(self.folder, "agents"))))
+
+    def test_a_job_that_macos_never_confirms_is_taken_back(self):
+        self.save(GOOD)
+        self.save("{}", name="tunnel.json")
+
+        def silent(action, target, agent=None):
+            code = self.launchctl(action, target, agent)
+            return None if action == "bootstrap" else code  # macOS took it, but never said so.
+        with mock.patch.object(history, "_launchctl", silent):
+            self.assertRaisesRegex(web.Problem, "not turned on", web.install_tunnel)
         self.assertEqual((set(), []), (self.running, os.listdir(os.path.join(self.folder, "agents"))))
 
     def test_settings_that_are_refused_leave_the_running_tunnel_alone(self):

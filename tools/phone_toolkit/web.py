@@ -148,8 +148,11 @@ def _stop(label):
     history._launchctl("bootout", target)
     with contextlib.suppress(FileNotFoundError):
         os.remove(_agent(label))
-    for _ in range(30):  # The page finishes the photo it is copying first.
-        if history._launchctl("print", target).returncode != 0:
+    for _ in range(30):  # Longer than the page gets to finish a photo.
+        code = history._launchctl("print", target)
+        if code is None:
+            raise Problem(f"macOS gave no answer, so {label} may still be running. Restart the Mac to stop it.")
+        if code != 0:
             return
         time.sleep(1)
     raise Problem(f"{label} is still running. Restart the Mac to stop it.")
@@ -179,6 +182,7 @@ def install_page():
         shutil.copyfile(os.path.join(TOOLS, name), os.path.join(home, name))
     _write(os.path.join(home, "version.txt"), version)
     _start(PAGE, [sys.executable, os.path.join(home, "mac_dashboard.py")],
+           ExitTimeOut=25,  # Time to finish the photo it is copying.
            EnvironmentVariables={"ADB_SERVER_SOCKET": f"tcp:127.0.0.1:{phone.PORT}"})
     for _ in range(20):
         if _answers():
@@ -218,6 +222,8 @@ def remove():
             _stop(label)
         except Problem as e:
             problems.append(str(e))
+        except OSError as e:
+            problems.append(f"{label} may still be running ({type(e).__name__}).")
     if problems:
         raise Problem(" ".join(problems))
 

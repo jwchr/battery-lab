@@ -17,9 +17,11 @@ The Phone Toolkit page (/toolkit) reads one thing from the phone each time a but
 results, per-app lists included, are shown once and never saved. See docs/plans/phone-toolkit.md.
 """
 import atexit
+import base64
 import collections
 import contextlib
 import datetime
+import hashlib
 import html
 import http.server
 import os
@@ -172,11 +174,24 @@ STAMP = web.stamp()
 def shell(title, content, toolkit):
     tabs = "".join(f"<a href='{href}'{' aria-current=page' if on else ''}>{label}</a>"
                    for href, label, on in (("/", "Battery Lab", not toolkit), ("/toolkit", "Phone Toolkit", toolkit)))
-    return (f"<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width'>"
+    return (f"<!doctype html><html lang=en data-version='{html.escape(STAMP)}'><meta charset=utf-8><meta name=viewport content='width=device-width'>"
             f"<title>{html.escape(title)}</title><style>{STYLE}</style><header><h1>{html.escape(title)}</h1>"
-            f"<span class=quiet>{html.escape(STAMP)}</span></header><nav>{tabs}</nav>{content}</html>")
+            f"<span class=quiet>{html.escape(STAMP)}</span></header><nav>{tabs}</nav>{content}<script>{FRESH}</script></html>")
 
 
+# A page left open or reopened later asks which version is running, and goes to the menu when that changed or the
+# sign-in ran out. The menu, because it reads nothing: a tool's page would read the phone with no button pressed.
+FRESH = """const fresh = async () => {
+  if (document.hidden) return;
+  try {
+    const now = await fetch('/version', {cache: 'no-store', redirect: 'manual'});
+    if (now.type === 'opaqueredirect' || (now.ok && await now.text() !== document.documentElement.dataset.version))
+      location.replace('/toolkit');
+  } catch {}  // This Mac can't be reached: keep what is on the screen.
+};
+document.addEventListener('visibilitychange', fresh);
+addEventListener('pageshow', (event) => event.persisted && fresh());"""
+FRESH_HASH = base64.b64encode(hashlib.sha256(FRESH.encode()).digest()).decode()  # The only script a browser may run.
 ALL_TOOLS = "<a class='btn plain' href='/toolkit'>All tools</a>"
 
 
@@ -515,6 +530,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if may_open is None:
             self.send_error(403)
             return
+        if self.path == "/version" and may_open == "page":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(STAMP.encode())
+            return
         tool = self.path.removeprefix("/toolkit/")
         if self.path in ("/", "/index.html"):
             title = "Battery Lab"
@@ -539,7 +561,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
+        self.send_header("Content-Security-Policy", f"default-src 'none'; script-src 'sha256-{FRESH_HASH}'; "
+                         "connect-src 'self'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
         # Not "no-referrer": with that, browsers send "Origin: null" with a form, and do_POST needs the real one.
         self.send_header("Referrer-Policy", "same-origin")
         if copying:

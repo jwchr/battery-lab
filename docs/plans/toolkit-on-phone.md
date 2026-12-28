@@ -59,8 +59,13 @@ Lock 3 is no protection from programs already running on the Mac: they can use l
   too long. Copies already run in the background.
 - **adb not running:** `phone.find()` lets `adb devices` start a server today. It will stop first and
   say the adb helper isn't running on the Mac.
-- Every page keeps `no-store`, the same content policy and the version stamp. Nothing visible is added
-  except the outside address working.
+- **Always the newest version** (Jeff, Dec 27, 2026: "all our apps should auto update"): when a page that
+  was left open is looked at again, a few lines of script ask the Mac which version is running. If it
+  changed, or the sign-in ran out, the page goes to the menu, freshly loaded. The menu, because reloading
+  a tool would read the phone with no button pressed. If the Mac can't be reached, the page stays as it
+  is. The content policy allows that one script by its hash and nothing else.
+- Every page keeps `no-store` and the version stamp. Nothing visible is added except the outside address
+  working.
 
 ## Starting by itself
 A Mac restart stops the page today. Two launchd jobs, `install` and `remove` like the history backup:
@@ -118,6 +123,8 @@ Cloudflare until deleted there. The page can still be started by hand on localho
 - During a slow read, Stop and the menu still answer, a second read says busy, and a form token used by
   two requests at once works once.
 - No adb server: the page says so and none is started.
+- A page left open goes to the menu after a new version or an ended sign-in, stays put otherwise, and
+  reads nothing from the phone (also tried in a real browser).
 - Tunnel config, read back as data: the check is inside the host's ingress rule with `required` true, a
   bare team name and a non-empty audience tag, and the last rule is 404. The installer refuses to write
   it if any of these is missing.

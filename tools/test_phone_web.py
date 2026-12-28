@@ -1,6 +1,8 @@
 """Tests for opening the Phone Toolkit from outside this Mac. No phone, tunnel or Cloudflare needed. The address, the
 person and the numbers are invented.   python3 -m unittest tools/test_phone_web.py"""
+import base64
 import contextlib
+import hashlib
 import http.client
 import io
 import json
@@ -149,6 +151,23 @@ class Outside(Folder, base.ToolkitTest):
                         self.assertRefused(path, [*headers, ("Sec-Fetch-Mode", mode), ("Sec-Fetch-Dest", dest)])
                     self.assertRefused(path, headers)
         self.assertEqual("", self.phone.log())
+
+    def test_a_page_opened_later_can_ask_for_the_version_without_a_read(self):
+        """The page's own script does the rest: see FRESH in mac_dashboard.py."""
+        for headers in (SIGNED_IN, [("Host", self.local)]):
+            answer, said = self.ask("/version", headers)
+            self.assertEqual((200, "no-store", mac_dashboard.STAMP),
+                             (answer.status, answer.headers["Cache-Control"], said))
+            answer, body = self.ask("/toolkit", headers)
+            self.assertIn(f"data-version='{said}'", body)
+            script = re.findall(r"<script>(.*?)</script>", body, re.S)
+            allowed = base64.b64encode(hashlib.sha256(script[0].encode()).digest()).decode()
+            self.assertEqual(1, len(script))
+            self.assertIn(f"script-src 'sha256-{allowed}';", answer.headers["Content-Security-Policy"])
+        for site in ("cross-site", "same-site"):
+            headers = [*without(SIGNED_IN, "Sec-Fetch-Site"), ("Sec-Fetch-Site", site), *OPENING]
+            self.assertNotIn(mac_dashboard.STAMP, self.ask("/version", headers)[1])
+        self.assertRefused("/version", without(SIGNED_IN, "Cf-Access-Authenticated-User-Email"))
 
     def test_the_tunnel_can_not_pass_as_this_mac(self):
         self.assertRefused("/toolkit/health", [("Host", self.local), ("Cf-Connecting-Ip", "192.0.2.7")])

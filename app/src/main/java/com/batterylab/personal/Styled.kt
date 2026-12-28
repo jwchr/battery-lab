@@ -175,11 +175,16 @@ abstract class StyledActivity : Activity() {
             setPadding(dp(20), dp(18), dp(20), dp(20))
             background = rounded(fill, 20, Palette.cardStroke)
             elevation = dp(2).toFloat()
+            // Tap areas at the card's edges reach a little into its padding.
+            clipToPadding = false
         }
         card.addView(LinearLayout(this).apply {
             gravity = android.view.Gravity.CENTER_VERTICAL
             iconFor(eyebrow)?.let { addView(iconBadge(it), LinearLayout.LayoutParams(dp(30), dp(30)).apply { rightMargin = dp(10) }) }
-            addView(eyebrow(eyebrow), LinearLayout.LayoutParams(0, -2, 1f))
+            addView(eyebrow(eyebrow).apply {
+                // Makes up for the negative margins below, so a heading that wraps in large text stays clear.
+                if (tagView != null) setPadding(0, dp(8), 0, dp(8))
+            }, LinearLayout.LayoutParams(0, -2, 1f))
             if (tagView != null) addView(tagView) else if (tag != null) addView(tag(tag))
         }, LinearLayout.LayoutParams(-1, -2).apply {
             // A pill you can tap has empty touch area above and below it; keep the card's spacing.
@@ -203,7 +208,9 @@ abstract class StyledActivity : Activity() {
         val fg = if (primary) Color.WHITE else Palette.tintInk
         return LinearLayout(this).apply {
             gravity = android.view.Gravity.CENTER_VERTICAL
-            setPadding(dp(16), 0, dp(14), 0)
+            // Grows past 48dp when a label wraps in large text.
+            minimumHeight = dp(48)
+            setPadding(dp(16), dp(10), dp(14), dp(10))
             background = android.graphics.drawable.RippleDrawable(
                 android.content.res.ColorStateList.valueOf(Color.argb(40, 36, 69, 107)),
                 rounded(if (primary) Palette.navy else Palette.tint, 10), null)
@@ -223,7 +230,7 @@ abstract class StyledActivity : Activity() {
 
     protected fun LinearLayout.button(text: String, primary: Boolean = false, onClick: () -> Unit): View {
         val button = makeButton(text, primary, onClick)
-        addView(button, LinearLayout.LayoutParams(-1, dp(48)).apply {
+        addView(button, LinearLayout.LayoutParams(-1, -2).apply {
             topMargin = dp(8)
         })
         return button
@@ -354,6 +361,7 @@ abstract class StyledActivity : Activity() {
             textSize = 12f; typeface = medium; setTextColor(Palette.tintInk)
             minHeight = dp(48)
             gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(0, dp(10), 0, dp(10))
             setOnClickListener {
                 android.app.AlertDialog.Builder(this@StyledActivity).setTitle("How this is worked out")
                     .setMessage("SOURCE\n$source\n\nFORMULA\n$formula\n\nCOVERAGE\n$coverage")

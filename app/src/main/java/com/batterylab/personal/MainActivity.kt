@@ -896,7 +896,7 @@ class MainActivity : StyledActivity() {
             toast(when {
                 slots > 0 -> "Samsung Battery widget connected ($slots ${if (slots == 1) "device" else "devices"} visible)"
                 else -> "Widget added, but it shows no readings yet. If that stays, open Show lab tools, " +
-                    "tap Disconnect widget source, then connect it again."
+                    "tap Disconnect Samsung's Battery widget, then connect it again."
             })
             render()
         }, 1500)
@@ -1597,12 +1597,8 @@ class BatteryGraph(context: android.content.Context, private val series: List<Li
             paint.style = Paint.Style.FILL; paint.color = Palette.quiet
             canvas.drawText(label, 0f, y + 4f * d, paint)
         }
-        // The axis numbers have no room for a unit, so it is named once, under the top line.
-        unit(metric)?.let {
-            paint.textAlign = Paint.Align.RIGHT
-            canvas.drawText(it, right - 3f * d, top + 11f * d, paint)
-            paint.textAlign = Paint.Align.LEFT
-        }
+        // The axis numbers have no room for a unit, so it is named once, at the foot of their column, clear of the line.
+        unit(metric)?.let { canvas.drawText(it, 0f, h - 4f * d, paint) }
         if (metric == Metric.CURRENT && lo < 0 && hi > 0) {
             paint.style = Paint.Style.STROKE; paint.color = Palette.quiet
             val zero = y(0.0, lo, hi)

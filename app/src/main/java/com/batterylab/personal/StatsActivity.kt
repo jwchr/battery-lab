@@ -579,8 +579,8 @@ class StatsActivity : StyledActivity() {
             ))
             eyebrowRow("Muscle power")
             addTileList(listOf(
-                Tile(distance(wh * 3600 / (7 * G)), "bowling-ball lift", "how high it could lift a 7 kg ball", "\uD83C\uDFB3"),
-                Tile(distance(wh * 3600 / (CAR_KG * G)), "car lift", "raising a 1,500 kg car straight up", "\uD83D\uDE99"),
+                Tile(height(wh * 3600 / (7 * G)), "bowling-ball lift", "how high it could lift a 7 kg ball", "\uD83C\uDFB3"),
+                Tile(height(wh * 3600 / (CAR_KG * G)), "car lift", "raising a 1,500 kg car straight up", "\uD83D\uDE99"),
                 Tile(fmt(wh * 3600 / (PERSON_KG * G * FLOOR_M)), "flights of stairs", "a 75 kg person, 3 m a floor, pure lifting work", "\uD83E\uDE9C"),
                 Tile(f1(wh / BANANA_WH), "bananas", "of food energy, 105 Calories each", "\uD83C\uDF4C"),
             ))
@@ -1231,6 +1231,9 @@ class StatsActivity : StyledActivity() {
         }
         return java.text.SimpleDateFormat(pattern, Locale.getDefault()).format(Date(ms))
     }
+    /** Metric, like the kilograms beside it. */
+    private fun height(m: Double) = if (m >= 1000) "${f1(m / 1000)} km" else "${fmt(m)} m"
+
     /** Miles, like the "300 Wh per mile" beside it; feet under a tenth of a mile. */
     private fun distance(m: Double) = if (m >= 160.9) "${f1(m / 1609.0)} mi" else "${fmt(m * 3.281)} ft"
     private fun hoursOrMinutes(h: Double) = if (h < 1.5) "${fmt(h * 60)} min" else durationHours(h)

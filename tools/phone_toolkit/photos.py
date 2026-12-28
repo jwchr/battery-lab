@@ -186,8 +186,7 @@ class Job:
 
     def _run(self):
         with self._turn():
-            serial = phone.find()
-            everything = listing(serial)
+            everything = listing(phone.find())
         items = [item for item in everything if self.videos or not is_video(item)]
         items.sort(key=is_video)  # Photos first, in case the Mac runs out of room.
         self.left_out = len(everything) - len(items)
@@ -196,19 +195,20 @@ class Job:
         try:
             for batch in _batches(items):
                 with self._turn():
-                    for item, checksum in zip(batch, _checksums(serial, batch)):
+                    self.serial = phone.find()  # Each time: after a dropped link the phone can have a new name.
+                    for item, checksum in zip(batch, _checksums(self.serial, batch)):
                         if self.stopping.is_set():
                             raise Stop("Stopped.")
-                        self._one(serial, item, checksum, dest, work)
+                        self._one(item, checksum, dest, work)
                         self.done_size += item.size
         finally:
             shutil.rmtree(work, ignore_errors=True)  # Only the unfinished copy.
 
-    def _one(self, serial, item, checksum, dest, work):
+    def _one(self, item, checksum, dest, work):
         try:
             if checksum is None:
                 self.failed += 1
-            elif _place(serial, item, checksum, dest, work):
+            elif _place(self.serial, item, checksum, dest, work):
                 self.copied += 1
             else:
                 self.already += 1
@@ -216,7 +216,7 @@ class Job:
             raise
         except phone.PhoneError:
             self.failed += 1
-            phone.find()  # Ends the copy, with the reason, if the phone is gone.
+            self.serial = phone.find()  # Ends the copy, with the reason, if the phone is gone.
         except OSError:
             self.failed += 1
 

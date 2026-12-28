@@ -225,6 +225,18 @@ class Backup(HistoryTest):
         self.assertNothingKept(history.Later, "Another chat")
         self.assertEqual(("", []), (self.phone.log(), self.turns()))
 
+    def test_a_turn_that_takes_too_long_waits_and_ends_no_other_chats_turn(self):
+        real, asked = subprocess.run, []
+
+        def run(command, **more):
+            if history.TURN in command:
+                asked.append(command[2])
+                raise subprocess.TimeoutExpired(command, 20)
+            return real(command, **more)
+        with mock.patch.object(history.subprocess, "run", run):
+            self.assertNothingKept(history.Later, "Another chat")
+        self.assertEqual(["take"], asked)
+
     def test_a_turn_that_cannot_be_given_back_does_not_fail_a_good_backup(self):
         real = subprocess.run
 

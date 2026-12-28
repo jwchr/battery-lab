@@ -290,6 +290,20 @@ class Finding(ToolkitTest):
         with self.assertRaisesRegex(phone.PhoneError, "More than one"):
             phone.find()
 
+    def test_a_listed_device_that_never_answers_does_not_hide_the_phone(self):
+        real = subprocess.run
+
+        def run(command, **more):
+            if "watch:1" in command:
+                raise subprocess.TimeoutExpired(command, 20)
+            return real(command, **more)
+        self.phone.connect("watch:1", "W", kind="watch")
+        with mock.patch.object(phone.subprocess, "run", run):
+            with self.assertRaisesRegex(phone.PhoneError, "too long"):  # Not "Can't reach": it could be the phone.
+                phone.find()
+            self.phone.connect("phone:1", "P")
+            self.assertEqual("phone:1", phone.find())
+
     def test_no_phone_and_untrusted_mac_say_what_to_do(self):
         with self.assertRaisesRegex(phone.PhoneError, "Wireless debugging"):
             phone.find()

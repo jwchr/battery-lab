@@ -250,6 +250,21 @@ def _launchctl(*args):
     return subprocess.run(["/bin/launchctl", *args], capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
 
 
+def start_job(label, agent, job):
+    """Hands a job to macOS in place of any earlier one. False, with nothing left behind, if macOS refuses it."""
+    os.makedirs(os.path.dirname(agent), exist_ok=True)
+    with open(agent, "wb") as f:
+        plistlib.dump({"Label": label, **job}, f)
+    domain = f"gui/{os.getuid()}"
+    _launchctl("bootout", f"{domain}/{label}")
+    for wait in (1, 2, 4, 0):  # macOS refuses the new job until the old one has finished closing.
+        if _launchctl("bootstrap", domain, agent).returncode == 0:
+            return True
+        time.sleep(wait)
+    os.remove(agent)
+    return False
+
+
 def install():
     """Runs a copy of these files, so switching branches in the project can't break the job.
     The job uses the adb server this was run with, since macOS doesn't hand it ADB_SERVER_SOCKET."""
@@ -260,19 +275,11 @@ def install():
     os.makedirs(home, mode=0o700, exist_ok=True)
     for name in ("__init__.py", "phone.py", "history.py"):
         shutil.copyfile(os.path.join(source, name), os.path.join(home, name))
-    os.makedirs(os.path.dirname(AGENT), exist_ok=True)
-    with open(AGENT, "wb") as f:
-        plistlib.dump({"Label": LABEL, "ProgramArguments": [sys.executable, os.path.join(home, "history.py"), "run"],
-                       "EnvironmentVariables": {"ADB_SERVER_SOCKET": f"tcp:127.0.0.1:{phone.PORT}"},
-                       "StartInterval": 3600, "RunAtLoad": True, "ProcessType": "Background"}, f)
-    domain = f"gui/{os.getuid()}"
-    _launchctl("bootout", f"{domain}/{LABEL}")
-    for wait in (1, 2, 4, 0):  # macOS refuses the new job until the old one has finished closing.
-        if _launchctl("bootstrap", domain, AGENT).returncode == 0:
-            return
-        time.sleep(wait)
-    os.remove(AGENT)
-    raise phone.PhoneError("macOS did not accept the timed backup, so it was not turned on.")
+    if not start_job(LABEL, AGENT, {
+            "ProgramArguments": [sys.executable, os.path.join(home, "history.py"), "run"],
+            "EnvironmentVariables": {"ADB_SERVER_SOCKET": f"tcp:127.0.0.1:{phone.PORT}"},
+            "StartInterval": 3600, "RunAtLoad": True, "ProcessType": "Background"}):
+        raise phone.PhoneError("macOS did not accept the timed backup, so it was not turned on.")
 
 
 def remove():

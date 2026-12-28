@@ -4,11 +4,14 @@ Reads are a fixed list (READS): a page can ask for one by name but can never sup
 function that changes the phone, and it knows two kinds of setting.
 Error messages are written here and never include the phone's address, serial or raw output.
 """
+import contextlib
 import os
 import re
 import shutil
 import socket
 import subprocess
+import threading
+import time
 
 PKG = "com.batterylab.personal"
 SDK_ADB = "/opt/homebrew/share/android-commandlinetools/platform-tools/adb"
@@ -87,7 +90,25 @@ class PhoneError(Exception):
     """A message that is safe to show on the page."""
 
 
+SLOW = "The phone took too long to answer. Try again."
+_limit = threading.local()
+
+
+@contextlib.contextmanager
+def within(seconds):
+    """One time limit for everything this thread asks of the phone, on top of the limit of each command."""
+    _limit.end = time.monotonic() + seconds
+    try:
+        yield
+    finally:
+        _limit.end = None
+
+
 def _adb(*args, timeout=60, output=subprocess.PIPE):
+    if getattr(_limit, "end", None) is not None:
+        timeout = min(timeout, _limit.end - time.monotonic())
+        if timeout <= 0:
+            raise PhoneError(SLOW)
     try:
         return subprocess.run([ADB, *args], stdout=output, stderr=subprocess.PIPE, timeout=timeout,
                               stdin=subprocess.DEVNULL,
@@ -95,7 +116,7 @@ def _adb(*args, timeout=60, output=subprocess.PIPE):
     except FileNotFoundError:
         raise PhoneError("The adb program was not found on this Mac.") from None
     except subprocess.TimeoutExpired:
-        raise PhoneError("The phone took too long to answer. Try again.") from None
+        raise PhoneError(SLOW) from None
 
 
 def shell(serial, command, timeout=60, output=subprocess.PIPE):
@@ -139,10 +160,11 @@ def server_version():
 
 
 def _keep_server():
-    """adb replaces a running server of another version, which would cut off whoever is using it."""
+    """adb replaces a running server of another version, which would cut off whoever is using it, and starts one if
+    none runs. Neither is this tool's call."""
     running = server_version()
     if running is None:
-        return
+        raise PhoneError("The adb helper isn't running on this Mac, so the phone can't be reached.")
     own = re.search(rb"version \d+\.\d+\.(\d+)", _adb("version", timeout=20).stdout)
     if own is None or int(own.group(1)) != running:
         raise PhoneError("Another version of the adb helper is running on this Mac, so the phone was not read.")

@@ -11,6 +11,7 @@ python3 -m unittest tools/test_phone_toolkit.py >"$logs/toolkit" 2>&1 & toolkit=
 python3 -m unittest tools/test_phone_history.py >"$logs/history" 2>&1 & history=$!
 python3 -m unittest tools/test_phone_photos.py >"$logs/photos" 2>&1 & photos=$!
 python3 -m unittest tools/test_phone_changes.py >"$logs/changes" 2>&1 & changes=$!
+python3 -m unittest tools/test_phone_web.py >"$logs/web" 2>&1 & web=$!
 python3 -m unittest tools/test_mac_tool_regressions.py >"$logs/reports" 2>&1 & reports=$!
 "${GRADLE:-gradle}" --no-daemon -q --continue \
   :rf:test :app:assembleDebug :app:testDebugUnitTest :wear:testDebugUnitTest \
@@ -20,5 +21,6 @@ wait "$toolkit" || { cat "$logs/toolkit"; result=1; }
 wait "$history" || { cat "$logs/history"; result=1; }
 wait "$photos" || { cat "$logs/photos"; result=1; }
 wait "$changes" || { cat "$logs/changes"; result=1; }
+wait "$web" || { cat "$logs/web"; result=1; }
 wait "$reports" || { cat "$logs/reports"; result=1; }
 exit "$result"

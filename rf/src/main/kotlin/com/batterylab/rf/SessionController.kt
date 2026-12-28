@@ -1,6 +1,7 @@
 package com.batterylab.rf
 
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -57,10 +58,10 @@ data class Snapshot(
 )
 
 /**
- * One active session per process (R10). Ends on stop, the time limit, the size limit, or the
- * screen leaving the foreground (R11); a stream error ends only that stream. Outside a session it
- * holds no scheduler, timer or stream (R12). Thread-safe: streams call their sinks from their own
- * threads, and the lock is never held while a stream is started or stopped.
+ * One active session per process (R10). Ends on stop, the time limit, the size limit, a write that
+ * fails (storage full), or the screen leaving the foreground (R11); a stream error ends only that
+ * stream. Outside a session it holds no scheduler, timer or stream (R12). Thread-safe: streams call
+ * their sinks from their own threads, and the lock is never held while a stream is started or stopped.
  */
 class SessionController(
     val store: SessionStore,
@@ -104,6 +105,8 @@ class SessionController(
         /** Set once the streams have stopped: until then a stream's last rows are still written. */
         var sinksClosed = false
         var stopRequested = false
+        /** A write failed, so rows may be missing even if the last ones fit. */
+        var writeFailed = false
         var ticks = 0L
         /** Devices numbered up to this are in emitters.csv on disk. */
         var emittersOnDisk = 0
@@ -168,6 +171,7 @@ class SessionController(
                 req.replayEmitters?.let { created.writeEmitters(it) }
                 streams = req.streams(scheduler)
                 for (s in streams) created.addStream(s.id, s.kind, s.unit, s.nominalRateHz, s.extraColumns, s.binary)
+                created.event(startNs, startWall, EventType.SESSION, value = "start")
                 created
             } catch (e: Exception) {
                 pendingWriter?.abort()
@@ -178,11 +182,10 @@ class SessionController(
             a = Active(id, req.scope, req.provenance, req.durationS, startNs, scheduler, writer, streams, req.emitters)
             a.emittersOnDisk = emittersOnDisk
             streams.forEach { a.live[it.id] = Live(it.id, it.kind) }
-            writer.event(startNs, startWall, EventType.SESSION, value = "start")
             active = a
         }
-        try {
-            store.enforceRetention(keep = setOf(a.id))
+        val failure = try {
+            try { store.enforceRetention(keep = setOf(a.id)) } catch (_: Exception) { }
             hooks?.started(a.scope, a.durationS)
             for (s in a.streams) {
                 // A stop that arrives during startup waits for this loop, then stops every stream.
@@ -199,8 +202,16 @@ class SessionController(
                 scheduleTick(a)
                 for ((offset, label) in req.replayMarkers) a.timers += a.scheduler.schedule(offset) { markerFor(a, label) }
             }
+            null
+        } catch (e: Exception) {
+            e
         } finally {
             a.startupDone.countDown()
+        }
+        if (failure != null) {
+            // Without this the session would run on with no time limit after the screen said it failed.
+            stopSession(a, StopReason.INTERRUPTED)
+            return StartResult.Refused("Could not start the session: ${failure.javaClass.simpleName}")
         }
         return StartResult.Started(a.id)
     }
@@ -217,15 +228,32 @@ class SessionController(
         synchronized(lock) {
             val a = active ?: return
             if (a.stopping) return
-            try { a.writer.flush() } catch (_: Exception) { }
+            write(a) { a.writer.flush(); true }
             a.ticks++
             if (a.ticks % EMITTERS_EVERY_S == 0L) a.emitters?.let { rewriteEmitters(a, it) }
         }
     }
 
+    /**
+     * Lock held. Runs one write. A refused write ends the session at the size limit; one that fails,
+     * such as when storage is full, ends it as interrupted, so nothing scans on without being saved.
+     */
+    private inline fun write(a: Active, block: () -> Boolean): Boolean {
+        val written = try { block() } catch (_: IOException) {
+            a.writeFailed = true
+            requestStop(a, StopReason.INTERRUPTED)
+            return false
+        }
+        if (!written) requestStop(a, StopReason.SIZE_LIMIT)
+        return written
+    }
+
     /** Lock held. The whole table: fresh counts and signals for the device list. */
     private fun rewriteEmitters(a: Active, t: EmitterTable) {
-        try { val (text, n) = t.snapshot(); a.writer.writeEmitters(text); a.emittersOnDisk = n } catch (_: Exception) { }
+        try {
+            val (text, n) = t.snapshot()
+            if (write(a) { a.writer.writeEmitters(text); true }) a.emittersOnDisk = n
+        } catch (_: Exception) { }
     }
 
     /** Adds a marker at the current time. Returns false outside a session. */
@@ -236,9 +264,7 @@ class SessionController(
         val a = active ?: return false
         if ((expected != null && a !== expected) || a.stopping) return false
         val now = a.scheduler.bootNs()
-        if (!a.writer.event(now, a.scheduler.wallMs(), EventType.MARKER, text = label)) {
-            requestStop(a, StopReason.SIZE_LIMIT); return false
-        }
+        if (!write(a) { a.writer.event(now, a.scheduler.wallMs(), EventType.MARKER, text = label) }) return false
         a.markers += Marker(now, label)
         true
     }
@@ -279,23 +305,26 @@ class SessionController(
                 val end = a.scheduler.bootNs()
                 val endWall = a.scheduler.wallMs()
                 actualS = ((end - a.startNs) / SECOND_NS).toInt()
+                // A stop that arrives before the one a failed write asked for still ends as interrupted.
+                val endReason = if (a.writeFailed) StopReason.INTERRUPTED else reason
                 var saved = try {
                     a.live.values.filter { !it.ended }.forEach {
                         it.status = Status.ENDED
                         a.writer.event(end, endWall, EventType.STATUS, it.id, Status.ENDED)
                     }
-                    a.writer.event(end, endWall, EventType.SESSION, value = "stop", text = reason)
+                    a.writer.event(end, endWall, EventType.SESSION, value = "stop", text = endReason)
                     a.emitters?.let { a.writer.writeEmitters(it.snapshot().first) }
-                    true
+                    endReason != StopReason.INTERRUPTED
                 } catch (_: Exception) { false }
                 // R12: addresses and the key leave memory with the session.
                 a.emitters?.clear()
                 // A failed write is kept as interrupted, never reported as complete.
                 saved = try {
                     a.writer.finish(mapOf(Keys.END_BOOT_NS to end.toString(), Keys.END_WALL_MS to endWall.toString(),
-                        Keys.STATE to if (saved) Keys.STATE_COMPLETE else Keys.STATE_INTERRUPTED, Keys.STOP_REASON to reason)) && saved
+                        Keys.STATE to if (saved) Keys.STATE_COMPLETE else Keys.STATE_INTERRUPTED,
+                        Keys.STOP_REASON to if (saved) endReason else StopReason.INTERRUPTED)) && saved
                 } catch (_: Exception) { false }
-                lastSnapshot = snapshotOf(a, end, running = false, stopReason = if (saved) reason else StopReason.INTERRUPTED)
+                lastSnapshot = snapshotOf(a, end, running = false, stopReason = if (saved) endReason else StopReason.INTERRUPTED)
             }
             // The new session was still empty when retention ran at start.
             try { store.enforceRetention(keep = setOf(a.id)) } catch (_: Exception) { }
@@ -363,11 +392,11 @@ class SessionController(
             val t = a.emitters
             if (t != null && obs.emitter > a.emittersOnDisk) try {
                 val (text, n) = t.linesAfter(a.emittersOnDisk)
-                a.writer.appendEmitters(text)
+                if (!write(a) { a.writer.appendEmitters(text); true }) return
                 a.emittersOnDisk = n
             } catch (_: Exception) { }
             val before = a.writer.totalBytes
-            if (!a.writer.writeObs(stream.id, obs)) { requestStop(a, StopReason.SIZE_LIMIT); return }
+            if (!write(a) { a.writer.writeObs(stream.id, obs) }) return
             live.rows++
             live.bytes += a.writer.totalBytes - before
             // The Bluetooth scan's trace follows the Ring only; other devices and pins have the device list.
@@ -380,7 +409,7 @@ class SessionController(
         override fun binary(tBootNs: Long, tWallMs: Long, bytes: ByteArray): Unit = synchronized(lock) {
             if (!accepting()) return
             val before = a.writer.totalBytes
-            if (!a.writer.writeBinary(stream.id, tBootNs, tWallMs, bytes)) { requestStop(a, StopReason.SIZE_LIMIT); return }
+            if (!write(a) { a.writer.writeBinary(stream.id, tBootNs, tWallMs, bytes) }) return
             live.rows++
             live.bytes += a.writer.totalBytes - before
         }
@@ -390,9 +419,7 @@ class SessionController(
             if (status == live.status && detail == live.detail && status != Status.STARTING) return
             live.status = status
             live.detail = detail
-            if (!a.writer.event(a.scheduler.bootNs(), a.scheduler.wallMs(), EventType.STATUS, stream.id, status, detail)) {
-                requestStop(a, StopReason.SIZE_LIMIT)
-            }
+            write(a) { a.writer.event(a.scheduler.bootNs(), a.scheduler.wallMs(), EventType.STATUS, stream.id, status, detail) }
         }
 
         override fun dropped(count: Int): Unit = synchronized(lock) {
@@ -403,9 +430,7 @@ class SessionController(
 
         override fun note(value: String, text: String): Unit = synchronized(lock) {
             if (!accepting()) return
-            if (!a.writer.event(a.scheduler.bootNs(), a.scheduler.wallMs(), EventType.NOTE, stream.id, value, text)) {
-                requestStop(a, StopReason.SIZE_LIMIT)
-            }
+            write(a) { a.writer.event(a.scheduler.bootNs(), a.scheduler.wallMs(), EventType.NOTE, stream.id, value, text) }
         }
 
         override fun othersSeen(count: Int): Unit = synchronized(lock) {
@@ -416,7 +441,7 @@ class SessionController(
         override fun failed(reason: String) {
             synchronized(lock) {
                 if (!accepting()) return
-                a.writer.event(a.scheduler.bootNs(), a.scheduler.wallMs(), EventType.STATUS, stream.id, Status.ERROR, reason)
+                write(a) { a.writer.event(a.scheduler.bootNs(), a.scheduler.wallMs(), EventType.STATUS, stream.id, Status.ERROR, reason) }
                 live.status = Status.ERROR
                 live.detail = reason
                 live.ended = true

@@ -2,8 +2,9 @@
 """Battery Lab dashboard for the Mac.
 
 Pulls the app's database from the phone over adb (debug build: uses run-as) and serves a
-read-only summary page at http://127.0.0.1:8765. Standard library only. Nothing leaves this
-Mac: the server listens on localhost, and the page loads no outside scripts or fonts.
+read-only summary page at http://127.0.0.1:8765. Standard library only. The server listens on
+localhost, and the page loads no outside scripts or fonts. Nothing leaves this Mac unless the
+internet address in docs/plans/toolkit-on-phone.md is turned on (phone_toolkit/web.py).
 
     python3 tools/mac_dashboard.py              # pull from the phone, then serve
     python3 tools/mac_dashboard.py path/to.db   # serve an existing copy (no phone needed)
@@ -16,9 +17,11 @@ The Phone Toolkit page (/toolkit) reads one thing from the phone each time a but
 results, per-app lists included, are shown once and never saved. See docs/plans/phone-toolkit.md.
 """
 import atexit
+import base64
 import collections
 import contextlib
 import datetime
+import hashlib
 import html
 import http.server
 import os
@@ -30,14 +33,17 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from phone_toolkit import changes, history, look, names, phone, photos, readers  # noqa: E402  (this folder has to be on the path first)
+from phone_toolkit import changes, history, look, names, phone, photos, readers, web  # noqa: E402  (this folder has to be on the path first)
 
 HOST, PORT = "127.0.0.1", 8765
 ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
+OUTSIDE = None  # The one internet address and the one person it is for, read when the page starts. See web.py.
+SIGNED_IN = "Cf-Access-Authenticated-User-Email"
 WORK = tempfile.mkdtemp(prefix="battery-lab-dash-")
 atexit.register(shutil.rmtree, WORK, ignore_errors=True)  # It can hold a copy of the history.
 FIXED_DB = sys.argv[1] if len(sys.argv) > 1 else None
@@ -162,28 +168,30 @@ font-size:12px}form{margin:16px 0 8px}progress{width:100%;height:12px;accent-col
 details{margin:8px 0}details summary{cursor:pointer;color:#24456b}.result .quiet,header .quiet{color:#5f6975;line-height:1.45}"""
 
 
-def stamp():
-    """Version and Eastern build time, like 'f415d8f3 · 261217 1616', from the commit this copy is on."""
-    try:
-        out = subprocess.run(["git", "-C", os.path.dirname(os.path.abspath(__file__)), "log", "-1",
-                              "--abbrev=8", "--date=format-local:%y%m%d %H%M", "--format=%h · %cd"],
-                             capture_output=True, timeout=10, env={**os.environ, "TZ": "America/New_York"})
-        return out.stdout.decode("utf-8", "replace").strip() or "version unknown"
-    except (OSError, subprocess.TimeoutExpired):
-        return "version unknown"
-
-
-STAMP = stamp()
+STAMP = web.stamp()
 
 
 def shell(title, content, toolkit):
     tabs = "".join(f"<a href='{href}'{' aria-current=page' if on else ''}>{label}</a>"
                    for href, label, on in (("/", "Battery Lab", not toolkit), ("/toolkit", "Phone Toolkit", toolkit)))
-    return (f"<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width'>"
+    return (f"<!doctype html><html lang=en data-version='{html.escape(STAMP)}'><meta charset=utf-8><meta name=viewport content='width=device-width'>"
             f"<title>{html.escape(title)}</title><style>{STYLE}</style><header><h1>{html.escape(title)}</h1>"
-            f"<span class=quiet>{html.escape(STAMP)}</span></header><nav>{tabs}</nav>{content}</html>")
+            f"<span class=quiet>{html.escape(STAMP)}</span></header><nav>{tabs}</nav>{content}<script>{FRESH}</script></html>")
 
 
+# A page left open or reopened later asks which version is running, and goes to the menu when that changed or the
+# sign-in ran out. The menu, because it reads nothing: a tool's page would read the phone with no button pressed.
+FRESH = """const fresh = async () => {
+  if (document.hidden) return;
+  try {
+    const now = await fetch('/version', {cache: 'no-store', redirect: 'manual'});
+    if (now.type === 'opaqueredirect' || (now.ok && await now.text() !== document.documentElement.dataset.version))
+      location.replace('/toolkit');
+  } catch {}  // This Mac can't be reached: keep what is on the screen.
+};
+document.addEventListener('visibilitychange', fresh);
+addEventListener('pageshow', (event) => event.persisted && fresh());"""
+FRESH_HASH = base64.b64encode(hashlib.sha256(FRESH.encode()).digest()).decode()  # The only script a browser may run.
 ALL_TOOLS = "<a class='btn plain' href='/toolkit'>All tools</a>"
 
 
@@ -200,22 +208,27 @@ def toolkit_menu():
 
 
 TOKENS = collections.OrderedDict()  # {token: (page, what it does)}, one per form shown. Each works once.
-NOTICE = []  # What the last button press did, shown once.
+NOTICE = {}  # {page: what the last button press on it did}, shown once.
+FORMS = threading.Lock()  # For the two above.
+READING = threading.Lock()  # Held by the one page that is reading the phone.
 
 
 def button(path, label, action):
     """A form for something that does more than read. The page only gets a token; what it does stays here.
     A text returned by `action` is shown once on the next page. See Handler.do_POST for the checks."""
     token = secrets.token_urlsafe(24)
-    TOKENS[token] = path, action
-    while len(TOKENS) > 20:
-        TOKENS.popitem(last=False)
+    with FORMS:
+        TOKENS[token] = path, action
+        while len(TOKENS) > 20:
+            TOKENS.popitem(last=False)
     return (f"<form method=post action='{html.escape(path)}'><input type=hidden name=token value='{token}'>"
             f"<button class=btn>{html.escape(label)}</button></form>")
 
 
-def told():
-    return "".join(f"<p class=summary>{html.escape(NOTICE.pop())}</p>" for _ in NOTICE[:1])
+def told(page):
+    with FORMS:
+        said = NOTICE.pop(page, None)
+    return f"<p class=summary>{html.escape(said)}</p>" if said else ""
 
 
 def history_page():
@@ -240,7 +253,7 @@ def history_page():
              ("Last automatic try", history.last_log() or "none yet")]
     if odd:
         rows.append(("Copies to check", f"{len(odd)} with fewer readings than the backup before"))
-    return (f"<div class=result>{told()}{look.summary(says)}{look.table('Backups on this Mac', ['', ''], rows)}"
+    return (f"<div class=result>{told('/toolkit/history')}{look.summary(says)}{look.table('Backups on this Mac', ['', ''], rows)}"
             + button("/toolkit/history", "Back up now", history_press) + "<p class=quiet>Copies the history from the phone and checks "
             "the copy. Nothing on the phone is changed, and no backup is ever deleted or replaced.</p></div>" + ALL_TOOLS)
 
@@ -284,14 +297,14 @@ def photos_page(copying):
         done = job.copied + job.already + job.failed
         rows = [("Copied", f"{job.copied:,}"), ("Already on the Mac", f"{job.already:,}"),
                 ("Could not be copied", f"{job.failed:,}")]
-        return (f"<div class=result>{told()}" + look.summary(
+        return (f"<div class=result>{told('/toolkit/photos')}" + look.summary(
             f"Copying: {done:,} of {job.total:,} files, {job.done_size / 1e9:.1f} of {job.total_size / 1e9:.1f} GB."
             if job.total else "Getting the list from the phone.")
             + (look.summary("Waiting for another chat to finish with the phone.") if job.waiting else "")
             + f"<progress aria-label='Copied so far' {f'max={max(job.total_size, 1)} value={job.done_size}' if job.total else ''}></progress>"
             + look.table("So far", ["", ""], rows) + button("/toolkit/photos/stop", "Stop", photos_stop) + "<p class=quiet>You can "
             "leave this page. Keep the dashboard running and the phone on the home Wi-Fi.</p></div>" + end)
-    result = f"<div class=result>{told()}{look.summary(photos_done(job)) if job else ''}"
+    result = f"<div class=result>{told('/toolkit/photos')}{look.summary(photos_done(job)) if job else ''}"
     try:
         found = photos.listing(phone.find())
     except phone.PhoneError as e:
@@ -417,7 +430,7 @@ def change_page(path):
     except readers.Unreadable:
         content = look.summary("The phone answered, but in a form this tool doesn't know. Nothing was changed.")
     back = f"<a class='btn plain' href='/toolkit/{kind}'>Back</a> " if choice else ""
-    return f"<div class=result>{told()}{content}</div>{back}{ALL_TOOLS}"
+    return f"<div class=result>{told(f'/toolkit/{kind}')}{content}</div>{back}{ALL_TOOLS}"
 
 
 CHANGES = {"background": ("Stop background apps", "Keep an app from running when you aren't using it"),
@@ -437,12 +450,95 @@ def toolkit_result(key):
             f"<a class=btn href='/toolkit/{key}'>Read again</a> {ALL_TOOLS}")
 
 
+BUSY = "The phone is busy with another reading. Try again in a moment."
+PAGE_LIMIT = 90  # Seconds. Cloudflare gives up on a page after 125.
+
+
+def content(path, title, copying):
+    """What goes on a page. One page at a time reads the phone; it keeps the lock until it is done with the copy of
+    the history too, because the next one replaces that copy."""
+    if path == "/toolkit":
+        return toolkit_menu()
+    if path == "/toolkit/history":
+        return history_page()
+    if copying:
+        return photos_page(copying)
+    if not READING.acquire(blocking=False):
+        return f"<div class=result>{told(path)}{look.summary(BUSY)}</div>{ALL_TOOLS}"
+    try:
+        if path == "/toolkit/photos":
+            return photos_page(copying)
+        if CHANGE_PATH.fullmatch(path):
+            return change_page(path.removeprefix("/toolkit/"))
+        if title != "Battery Lab":
+            return toolkit_result(path.removeprefix("/toolkit/"))
+        try:
+            return "<a class=btn href='/'>Pull again</a>" + page()
+        except phone.PhoneError as e:
+            return f"<p>Couldn't read the phone: {html.escape(str(e))}</p>"
+        except Exception as e:  # keep serving; the type only, because the text can hold a path
+            return f"<p>Couldn't read the phone ({type(e).__name__}).</p>"
+    finally:
+        READING.release()
+
+
+class Server(http.server.ThreadingHTTPServer):
+    """Answers each request beside the others, so a slow phone can't block Stop or the menu."""
+
+    def handle_error(self, request, client_address):
+        """The kind of error only. The usual report holds addresses, and can hold what was being read."""
+        print(f"A request failed ({sys.exc_info()[0].__name__}).", file=sys.stderr)
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
+    timeout = 30  # For a connection that goes quiet.
+
+    def one(self, name):
+        """A header that was sent exactly once, or None."""
+        values = self.headers.get_all(name, [])
+        return values[0].strip() if len(values) == 1 else None
+
+    def visitor(self):
+        """(where the request came in, what it may open): "page" for anything, "menu" for the menu only, None for
+        nothing. The host name is checked first, so a web page can't reach the dashboard through DNS rebinding (a
+        hostile name re-pointed at 127.0.0.1)."""
+        host = (self.one("Host") or "").lower()
+        if host in ALLOWED_HOSTS:
+            # Cloudflare's own headers mean it came through the tunnel, whatever name it carries.
+            tunnel = any(name.lower().startswith("cf-") for name in self.headers)
+            # Another website can't start a phone read by linking or embedding this address.
+            own = self.headers.get("Sec-Fetch-Site", "none") in ("none", "same-origin")
+            return f"http://{host}", "page" if own and not tunnel else None
+        # Cloudflare and the tunnel have both checked the sign-in by now. This is the third check.
+        if OUTSIDE is None or host != OUTSIDE.host or (self.one(SIGNED_IN) or "").lower() != OUTSIDE.email:
+            return None, None
+        site = self.one("Sec-Fetch-Site")
+        if site in ("none", "same-origin"):
+            return f"https://{host}", "page"
+        # How a browser arrives after signing in, or from a link on another site.
+        if (site in ("cross-site", "same-site") and self.one("Sec-Fetch-Mode") == "navigate"
+                and self.one("Sec-Fetch-Dest") == "document"):
+            return f"https://{host}", "menu"
+        return None, None
+
+    def go(self, page):
+        self.send_response(303)
+        self.send_header("Location", page)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def do_GET(self):
-        # Only answer requests addressed to this machine by name, so a web page can't reach the
-        # dashboard through DNS rebinding (a hostile name re-pointed at 127.0.0.1).
-        if self.headers.get("Host", "").strip().lower() not in ALLOWED_HOSTS:
+        _, may_open = self.visitor()
+        if may_open is None:
             self.send_error(403)
+            return
+        if self.path == "/version" and may_open == "page":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(STAMP.encode())
             return
         tool = self.path.removeprefix("/toolkit/")
         if self.path in ("/", "/index.html"):
@@ -458,32 +554,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
         else:
             self.send_error(404)
             return
-        # Another website can't start a phone read by linking or embedding this address.
-        if self.headers.get("Sec-Fetch-Site", "none") not in ("none", "same-origin"):
-            self.send_error(403)
+        if may_open == "menu" and self.path != "/toolkit":
+            self.go("/toolkit")
             return
         # Asked once, so a page that says "Copying" always looks again by itself.
         copying = bool(self.path == "/toolkit/photos" and photos.current and photos.current.running)
-        if self.path == "/toolkit":
-            content = toolkit_menu()
-        elif self.path == "/toolkit/history":
-            content = history_page()
-        elif self.path == "/toolkit/photos":
-            content = photos_page(copying)
-        elif CHANGE_PATH.fullmatch(self.path):
-            content = change_page(tool)
-        elif title != "Battery Lab":
-            content = toolkit_result(tool)
-        else:
-            try:
-                content = "<a class=btn href='/'>Pull again</a>" + page()
-            except Exception as e:  # keep serving if adb or the copy fails
-                content = f"<p>Couldn't read the phone: {html.escape(str(e))}</p>"
-        body = shell(title, content, title != "Battery Lab").encode()
+        with phone.within(PAGE_LIMIT):
+            body = shell(title, content(self.path, title, copying), title != "Battery Lab").encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
+        self.send_header("Content-Security-Policy", f"default-src 'none'; script-src 'sha256-{FRESH_HASH}'; "
+                         "connect-src 'self'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
         # Not "no-referrer": with that, browsers send "Origin: null" with a form, and do_POST needs the real one.
         self.send_header("Referrer-Policy", "same-origin")
         if copying:
@@ -493,28 +575,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         """Buttons that do more than read. Only a form this page just showed can press one, and only once."""
-        host = self.headers.get("Host", "").strip().lower()
+        origin, may_open = self.visitor()
         length = self.headers.get("Content-Length", "")
-        if (host not in ALLOWED_HOSTS or self.headers.get("Origin") != f"http://{host}"
+        if (may_open != "page" or self.one("Origin") != origin
                 or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin"
                 or not length.isdecimal() or int(length) > 1000):
             self.send_error(403)
             return
         token = urllib.parse.parse_qs(self.rfile.read(int(length)).decode("utf-8", "replace")).get("token", [""])[0]
         page = "/".join(self.path.split("/")[:3])
-        path, action = TOKENS.get(token, (self.path, None))
-        if page not in PRESSED or path != self.path:
+        with FORMS:
+            path, action = TOKENS.get(token, (self.path, None))
+            if page in PRESSED and path == self.path:
+                TOKENS.pop(token, None)
+            else:
+                page = None
+        if page is None:
             self.send_error(404)
             return
-        if action:
-            del TOKENS[token]
-            NOTICE[:] = filter(None, [action()])
-        else:
-            NOTICE[:] = ["That page was out of date, so nothing was done. Press the button again."]
-        self.send_response(303)  # Reloading the next page can't repeat this.
-        self.send_header("Location", page)
-        self.send_header("Content-Length", "0")
-        self.end_headers()
+        with phone.within(PAGE_LIMIT):
+            said = action() if action else "That page was out of date, so nothing was done. Press the button again."
+        with FORMS:
+            NOTICE[page] = said
+        self.go(page)  # Reloading the next page can't repeat this.
 
     def log_message(self, *args):
         pass
@@ -522,9 +605,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     print(f"Battery Lab dashboard on http://{HOST}:{PORT}  (Ctrl-C to stop)")
+    OUTSIDE = web.outside()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit())  # Cleans up when it is stopped this way too.
     with contextlib.suppress(KeyboardInterrupt):
         try:
-            http.server.HTTPServer((HOST, PORT), Handler).serve_forever()
+            Server((HOST, PORT), Handler).serve_forever()
         finally:
             photos.stop(wait=20)

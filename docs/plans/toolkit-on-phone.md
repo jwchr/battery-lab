@@ -59,8 +59,13 @@ Lock 3 is no protection from programs already running on the Mac: they can use l
   too long. Copies already run in the background.
 - **adb not running:** `phone.find()` lets `adb devices` start a server today. It will stop first and
   say the adb helper isn't running on the Mac.
-- Every page keeps `no-store`, the same content policy and the version stamp. Nothing visible is added
-  except the outside address working.
+- **Always the newest version** (Jeff, Dec 27, 2026: "all our apps should auto update"): when a page that
+  was left open is looked at again, a few lines of script ask the Mac which version is running. If it
+  changed, or the sign-in ran out, the page goes to the menu, freshly loaded. The menu, because reloading
+  a tool would read the phone with no button pressed. If the Mac can't be reached, the page stays as it
+  is. The content policy allows that one script by its hash and nothing else.
+- Every page keeps `no-store` and the version stamp. Nothing visible is added except the outside address
+  working.
 
 ## Starting by itself
 A Mac restart stops the page today. Two launchd jobs, `install` and `remove` like the history backup:
@@ -87,15 +92,18 @@ repo is public. Tests use `toolkit.example.com` and `john@example.com`.
 1. Code merged, tests passing, both reviewers done.
 2. Jeff's OK for the address and the sign-in rule.
 3. Create the Access application and its rule **before** any DNS record, as Cloudflare advises.
-4. Create the tunnel, write its config with lock 2, run `cloudflared tunnel ingress validate`.
+4. Create the tunnel and write `web.json`, the one settings file for the page and the tunnel. The
+   installer writes the tunnel's config with lock 2 from it and runs `cloudflared tunnel ingress validate`.
 5. Point the tunnel at a stand-in page that only says "hello" and counts requests. Start the tunnel job
-   and add the DNS record. Then check from outside:
+   and add the DNS record. cloudflared reads its config only when it starts, so every change below is made
+   with `web.py install tunnel`, which writes the config and restarts the job. Then check from outside:
    - signed out, or with a made-up token: refused, count stays 0
    - **lock 2 by itself:** with a wrong audience tag in the config, a real signed-in session is refused
      by cloudflared and the count stays 0. Cloudflare's own check passes that session, so only this
      shows that lock 2 works.
    - with the right tag, the same session gets through
-6. Write the page's settings file, install and start the page job, point the tunnel at the page. Check:
+6. Install and start the page job, in place of the stand-in on the same port. The page
+   reads `web.json` only when it starts, so run `web.py install page` again after each change to it. Check:
    - signed out: every path shows the sign-in, no page content
    - another email in the settings file: refused by the page
    - Jeff signs in on his phone and opens a read-only tool
@@ -118,6 +126,8 @@ Cloudflare until deleted there. The page can still be started by hand on localho
 - During a slow read, Stop and the menu still answer, a second read says busy, and a form token used by
   two requests at once works once.
 - No adb server: the page says so and none is started.
+- A page left open goes to the menu after a new version or an ended sign-in, stays put otherwise, and
+  reads nothing from the phone (also tried in a real browser).
 - Tunnel config, read back as data: the check is inside the host's ingress rule with `required` true, a
   bare team name and a non-empty audience tag, and the last rule is 404. The installer refuses to write
   it if any of these is missing.

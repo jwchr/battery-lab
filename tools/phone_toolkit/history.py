@@ -40,6 +40,7 @@ DB, WAL = FILES = ("battery_lab.db", "battery_lab.db-wal")
 TABLES = {"readings", "experiments", "forecasts", "capability_probes", "probe_events", "context_journal"}
 GOOD = re.compile(r"phone-db-(\d{8}-\d{4}(?:\d\d)?)")
 CHECK = "-check-me"
+UNFINISHED = re.compile(r"\.partial-[a-z0-9_]{8}")  # What tempfile.mkdtemp makes in backup().
 SUMS = "checksums.txt"  # Saved with each backup. `shasum -a 256 -c checksums.txt` reads it too.
 KEEP_FREE = 1_000_000_000
 ALREADY = "today's backup is already there"
@@ -193,6 +194,8 @@ def backup(now=None):
         serial = phone.find()
         os.makedirs(ROOT, mode=0o700, exist_ok=True)
         os.chmod(ROOT, 0o700)
+        for name in filter(UNFINISHED.fullmatch, os.listdir(ROOT)):  # From a run that was cut off. Only one runs at a time.
+            shutil.rmtree(os.path.join(ROOT, name), ignore_errors=True)
         before = _facts(serial)
         size = sum(fact[0] for fact in before.values() if fact)
         if shutil.disk_usage(ROOT).free < size * 2 + KEEP_FREE:
@@ -247,7 +250,29 @@ def installed():
 
 
 def _launchctl(*args):
-    return subprocess.run(["/bin/launchctl", *args], capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
+    """launchctl's exit code, or None if it can't be run or gives no answer in 30 seconds."""
+    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+        return subprocess.run(["/bin/launchctl", *args], capture_output=True, timeout=30,
+                              stdin=subprocess.DEVNULL).returncode
+
+
+def start_job(label, agent, job):
+    """Hands a job to macOS in place of any earlier one. False, with nothing left behind, if macOS refuses it."""
+    os.makedirs(os.path.dirname(agent), exist_ok=True)
+    with open(agent, "wb") as f:
+        plistlib.dump({"Label": label, **job}, f)
+    domain = f"gui/{os.getuid()}"
+    _launchctl("bootout", f"{domain}/{label}")
+    for wait in (1, 2, 4, 0):  # macOS refuses the new job until the old one has finished closing.
+        code = _launchctl("bootstrap", domain, agent)
+        if code == 0:
+            return True
+        if code is None:
+            break
+        time.sleep(wait)
+    os.remove(agent)
+    _launchctl("bootout", f"{domain}/{label}")  # One that gave no answer may have been taken all the same.
+    return False
 
 
 def install():
@@ -260,25 +285,19 @@ def install():
     os.makedirs(home, mode=0o700, exist_ok=True)
     for name in ("__init__.py", "phone.py", "history.py"):
         shutil.copyfile(os.path.join(source, name), os.path.join(home, name))
-    os.makedirs(os.path.dirname(AGENT), exist_ok=True)
-    with open(AGENT, "wb") as f:
-        plistlib.dump({"Label": LABEL, "ProgramArguments": [sys.executable, os.path.join(home, "history.py"), "run"],
-                       "EnvironmentVariables": {"ADB_SERVER_SOCKET": f"tcp:127.0.0.1:{phone.PORT}"},
-                       "StartInterval": 3600, "RunAtLoad": True, "ProcessType": "Background"}, f)
-    domain = f"gui/{os.getuid()}"
-    _launchctl("bootout", f"{domain}/{LABEL}")
-    for wait in (1, 2, 4, 0):  # macOS refuses the new job until the old one has finished closing.
-        if _launchctl("bootstrap", domain, AGENT).returncode == 0:
-            return
-        time.sleep(wait)
-    os.remove(AGENT)
-    raise phone.PhoneError("macOS did not accept the timed backup, so it was not turned on.")
+    if not start_job(LABEL, AGENT, {
+            "ProgramArguments": [sys.executable, os.path.join(home, "history.py"), "run"],
+            "EnvironmentVariables": {"ADB_SERVER_SOCKET": f"tcp:127.0.0.1:{phone.PORT}"},
+            "StartInterval": 3600, "RunAtLoad": True, "ProcessType": "Background"}):
+        raise phone.PhoneError("macOS did not accept the timed backup, so it was not turned on.")
 
 
 def remove():
-    _launchctl("bootout", f"gui/{os.getuid()}/{LABEL}")
+    answer = _launchctl("bootout", f"gui/{os.getuid()}/{LABEL}")
     with contextlib.suppress(FileNotFoundError):
         os.remove(AGENT)
+    if answer is None:
+        raise phone.PhoneError("macOS gave no answer, so the timed backup may run until the Mac restarts.")
 
 
 def main(arguments):

@@ -412,11 +412,11 @@ class Pages(ChangesTest, base.Page):
         dashboard = sys.modules["mac_dashboard"]
         busy = history.Later("Another chat is using the phone. The backup will wait.")
         with mock.patch.object(dashboard, "photo_copy_running", side_effect=[False, True, False, True]), \
-                mock.patch.object(changes, "run", side_effect=busy), mock.patch.object(history, "backup", side_effect=busy):
+                mock.patch.object(changes, "_run", side_effect=busy), mock.patch.object(history, "backup", side_effect=busy):
             self.assertIn("photo copy is using the phone, so nothing was changed", dashboard.change_press(None))
             self.assertIn("photo copy is using the phone, so no backup was made", dashboard.history_press())
-        with mock.patch.object(changes, "run", side_effect=busy):
-            self.assertEqual(str(busy), dashboard.change_press(None))
+        with mock.patch.object(changes, "_run", side_effect=busy):
+            self.assertIn("A backup or another chat is using the phone, so nothing was changed.", dashboard.change_press(None))
 
     def test_a_running_photo_copy_is_named_as_the_reason(self):
         dashboard = sys.modules["mac_dashboard"]

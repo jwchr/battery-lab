@@ -399,6 +399,18 @@ class PhotoPage(PhotosTest, base.Page):
         self.assertEqual(1, len(self.files()))
         self.assertIn("Stopped. Copied and checked 1 new file.", self.get("/toolkit/photos")[1])
 
+    def test_a_second_tap_on_copy_is_not_called_out_of_date(self):
+        page = self.get("/toolkit/photos")[1]
+        action, token = re.search(r"action='([^']+)'><input type=hidden name=token value='([^']+)'><button class=btn>"
+                                  r"Copy photos<", page).groups()
+        for _ in range(2):
+            self.get(action, "POST", f"token={token}", Origin=f"http://127.0.0.1:{self.port}")
+        page = self.get("/toolkit/photos")[1]
+        self.assertIn("Starting the photo copy.", page)
+        self.assertNotIn("out of date", page)
+        self.finish()
+        self.assertEqual(self.PHOTOS, self.files())
+
     def test_a_copy_that_ends_while_the_page_is_made_still_refreshes(self):
         dashboard, photos.current = sys.modules["mac_dashboard"], photos.Job(False)
         real = dashboard.photos_page

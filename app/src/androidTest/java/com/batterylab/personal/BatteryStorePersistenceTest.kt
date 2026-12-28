@@ -215,6 +215,25 @@ class BatteryStorePersistenceTest {
         assertEquals(after, snapshot(target))
     }
 
+    @Test fun restoredForecastsAndTestsKeepEveryValueInItsOwnColumn() {
+        // Every number differs, so a value restored into the wrong column can't pass.
+        val header = "kind,device,mode_or_source,timestamp_utc,percentage,lab_rate_pp_per_hr,lab_hours_to_empty," +
+            "android_hours_to_empty,forecast_android_personalized,model_version,actual_2h_pct,actual_4h_pct,actual_8h_pct,forecast_status\n"
+        store.importCsv(StringReader(header + "forecast,phone,,${RangeExport.utc(4000)},51,5.0,10.0,12.0,true,v1,41.0,31.0,11.0,DONE\n"))
+        assertEquals(Forecast(0, "phone", 4000, 51, 5.0, 10.0, 12.0, true, "v1", 41.0, 31.0, 11.0, "DONE"),
+            store.forecasts().single().copy(id = 0))
+
+        val tests = "kind,device,mode_or_source,timestamp_utc,percentage,end_timestamp_utc,end_percentage\n"
+        fun restored() = store.experiments().map { listOf(it.mode, it.startMs, it.startPct, it.endMs, it.endPct) }
+        // One restored already finished; one restored running, then finished by a later backup.
+        store.importCsv(StringReader(tests + "experiment,phone,baseline,${RangeExport.utc(100_000)},90,${RangeExport.utc(7_300_000)},70\n"))
+        assertEquals(listOf(listOf("baseline", 100_000L, 90, 7_300_000L, 70)), restored())
+        store.importCsv(StringReader(tests + "experiment,phone,baseline,${RangeExport.utc(8_000_000)},60,,\n"))
+        store.importCsv(StringReader(tests + "experiment,phone,baseline,${RangeExport.utc(8_000_000)},60,${RangeExport.utc(15_200_000)},45\n"))
+        assertEquals(setOf(listOf("baseline", 100_000L, 90, 7_300_000L, 70), listOf("baseline", 8_000_000L, 60, 15_200_000L, 45)),
+            restored().toSet())
+    }
+
     @Test fun cutOffReadingDoesNotBlockTheCompleteReadingOnRetry() {
         val header = "kind,device,mode_or_source,timestamp_utc,percentage,charging\n"
         val first = "reading,phone,android,${RangeExport.utc(100)},51,true\n"

@@ -480,6 +480,36 @@ class EverythingNearbyTest {
         n.c.stop()
     }
 
+    private fun assertInterrupted(n: Nearby) {
+        assertFalse(n.c.running)
+        assertEquals(Keys.STATE_INTERRUPTED, Props.parse(File(n.dir, FileNames.PROPERTIES).readText())[Keys.STATE])
+    }
+
+    @Test fun aNewDeviceThatCannotBeSavedEndsTheScan() {
+        val n = nearby()
+        n.hit(fakeAddress(1), -60)
+        n.sch.advanceSeconds(0.3)
+        assertTrue(n.c.running)
+        assertTrue(File(n.dir, FileNames.EMITTERS).setReadOnly())
+        n.hit(fakeAddress(2), -61)
+        n.sch.advanceSeconds(0.3)
+        assertInterrupted(n)
+        // The row for the device that was never saved is not there either.
+        val obs = SessionReader.obs(n.dir, "ble_scan")
+        assertEquals(listOf("1"), obs.rows.map { obs.cell(it, "emitter") })
+    }
+
+    @Test fun aDeviceListThatCannotBeRewrittenEndsTheScan() {
+        val n = nearby()
+        n.hit(fakeAddress(1), -60)
+        // A folder where the temporary copy goes: only the ten-second rewrite of the list fails.
+        assertTrue(File(n.dir, FileNames.EMITTERS + ".tmp").mkdir())
+        n.sch.advanceSeconds(9.5)
+        assertTrue(n.c.running)
+        n.sch.advanceSeconds(1.0)
+        assertInterrupted(n)
+    }
+
     @Test fun aNewDeviceIsOnDiskBeforeAnyRowPointsAtIt() {
         val n = nearby()
         assertTrue(File(n.dir, FileNames.EMITTERS).isFile)

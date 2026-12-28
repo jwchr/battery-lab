@@ -97,7 +97,7 @@ class PhoneCapacityAndHonestyTest {
     @Test fun auditOnALinearGaugeShowsNoSkew() {
         val a = HonestyAuditor.audit(discharge(0, 98, 5, 4500), emptyList(), emptyList(), emptyList(), 4500.0)
         assertNotNull(a.midBandMahPerPct)
-        a.gaugeSkewRatio?.let { assertEquals(1.0, it, 0.05) }
+        assertEquals(1.0, a.gaugeSkewRatio!!, 0.05)
     }
 
     @Test fun counterJumpBreaksADischargeRun() {

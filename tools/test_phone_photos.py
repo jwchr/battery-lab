@@ -240,6 +240,36 @@ class Copying(PhotosTest):
         self.assertEqual((3 - copied, copied, 0, 1, None), self.copy())
         self.assertEqual(self.PHOTOS, self.files())
 
+    def test_a_phone_that_comes_back_under_a_new_name_loses_one_file_not_the_rest(self):
+        self.phone.write("on-cat", 'case "$1" in */one.jpg) printf "phone:2\\tdevice\\n" > "$FAKE/devices"; exit 1;; esac\n')
+        for part in ("hw", "kind", "qemu", "history"):
+            shutil.copy(os.path.join(self.folder, f"phone:1.{part}"), os.path.join(self.folder, f"phone:2.{part}"))
+        real, used = photos._place, []
+
+        def place(serial, *rest):
+            used.append(serial)
+            return real(serial, *rest)
+        with mock.patch.object(photos, "_place", place):
+            copied, already, failed, _, message = self.copy()
+        self.assertEqual((2, 0, 1, None), (copied, already, failed, message))
+        first = used.index("phone:2")
+        self.assertEqual(["phone:1"] * first + ["phone:2"] * (3 - first), used)
+
+    def test_a_new_name_between_groups_is_found(self):
+        real, used = photos._checksums, []
+
+        def checksums(serial, batch):
+            used.append(serial)
+            found = real(serial, batch)
+            self.phone.write("devices", "phone:2\tdevice\n")
+            return found
+        for part in ("hw", "kind", "qemu", "history"):
+            shutil.copy(os.path.join(self.folder, f"phone:1.{part}"), os.path.join(self.folder, f"phone:2.{part}"))
+        with mock.patch.object(photos, "_checksums", checksums), \
+                mock.patch.object(photos, "_batches", lambda items: ([i] for i in items)):
+            self.assertEqual((3, 0, 0, 1, None), self.copy())
+        self.assertEqual(["phone:1", "phone:2", "phone:2"], used)
+
     def test_a_cut_off_list_or_checksum_answer_copies_nothing(self):
         real = phone.shell
         for part, text in ((photos.LIST, "could not list"), ("for f in", "stopped answering")):
@@ -398,6 +428,16 @@ class PhotoPage(PhotosTest, base.Page):
         self.finish()
         self.assertEqual(1, len(self.files()))
         self.assertIn("Stopped. Copied and checked 1 new file.", self.get("/toolkit/photos")[1])
+
+    def test_the_copying_page_does_not_wear_out_a_button_on_another_page(self):
+        dash = sys.modules["mac_dashboard"]
+        pressed = []
+        token = re.search("value='([^']+)'", dash.button("/toolkit/history", "Back up now", lambda: pressed.append(1)))[1]
+        for _ in range(50):
+            dash.button("/toolkit/photos/stop", "Stop", dash.photos_stop)
+        self.assertEqual(20, sum(path == "/toolkit/photos/stop" for path, _ in dash.TOKENS.values()))
+        self.get("/toolkit/history", "POST", f"token={token}", Origin=f"http://127.0.0.1:{self.port}")
+        self.assertEqual([1], pressed)
 
     def test_a_copy_that_left_files_behind_does_not_call_itself_finished(self):
         dashboard = sys.modules["mac_dashboard"]

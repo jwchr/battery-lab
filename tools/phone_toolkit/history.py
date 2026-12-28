@@ -154,8 +154,12 @@ def lock():
 def turn():
     """Not while another chat is using the phone."""
     shared = os.path.exists(TURN)
-    if shared and subprocess.run([SHELL, TURN, "take", "Battery Lab backup"], timeout=20,
-                                 capture_output=True, stdin=subprocess.DEVNULL).returncode != 0:
+    try:
+        taken = not shared or subprocess.run([SHELL, TURN, "take", "Battery Lab backup"], timeout=20,
+                                             capture_output=True, stdin=subprocess.DEVNULL).returncode == 0
+    except subprocess.TimeoutExpired:  # Not given back: "give" would end another chat's turn too.
+        taken = False
+    if not taken:
         raise Later("Another chat is using the phone. The backup will wait.")
     try:
         yield

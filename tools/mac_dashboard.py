@@ -221,7 +221,11 @@ def button(path, label, action):
     token = secrets.token_urlsafe(24)
     with FORMS:
         TOKENS[token] = path, action
-        while len(TOKENS) > 20:
+        # Counted for each button, so the copying page, which makes a new Stop every 3 seconds, can't push out a
+        # button on another open page.
+        for old in [t for t, (where, _) in TOKENS.items() if where == path][:-20]:
+            del TOKENS[old]
+        while len(TOKENS) > 400:
             TOKENS.popitem(last=False)
     return (f"<form method=post action='{html.escape(path)}'><input type=hidden name=token value='{token}'>"
             f"<button class=btn>{html.escape(label)}</button></form>")

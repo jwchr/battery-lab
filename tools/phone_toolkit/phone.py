@@ -127,7 +127,7 @@ def shell(serial, command, timeout=60, output=subprocess.PIPE):
 def change_command(kind, name, value):
     """The command that sets an app's background mode, or an animation speed (None puts it back to never set)."""
     if (kind == "background" and re.fullmatch(r"[A-Za-z]\w*(\.\w+)+", name, re.A)
-            and value in ("allow", "ignore", "deny", "default")):
+            and value in ("allow", "ignore", "deny")):  # Never "default": see changes.apps.
         return f"cmd appops set --user 0 {name} {BACKGROUND} {value}"
     elif kind == "speed" and name in ANIMATIONS and value is None:
         return f"settings --user 0 delete global {name}"
@@ -164,7 +164,8 @@ def _keep_server():
     none runs. Neither is this tool's call."""
     running = server_version()
     if running is None:
-        raise PhoneError("The adb helper isn't running on this Mac, so the phone can't be reached.")
+        raise PhoneError("The adb helper isn't running on this Mac, so the phone can't be reached. It stops when the Mac "
+                         "restarts: ask the Battery Lab chat to start it.")
     own = re.search(rb"version \d+\.\d+\.(\d+)", _adb("version", timeout=20).stdout)
     if own is None or int(own.group(1)) != running:
         raise PhoneError("Another version of the adb helper is running on this Mac, so the phone was not read.")

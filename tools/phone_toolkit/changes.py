@@ -38,10 +38,13 @@ def apps(serial):
     for package, uid in mine.items():
         if package == phone.PKG or SAMSUNG.fullmatch(package):
             continue
-        mode = modes[package] = own.get(package, "default")
-        # Android ignores the app's own setting when the one for its uid is anything but the default.
-        states[package] = ("elsewhere" if whole.get(uid, "default") != "default" else
-                           "runs" if mode in ("allow", "default") else
+        # An app with no line of its own may run: that is what Android does when nothing is set. A line that says
+        # "default" is not the same thing. Android only lets an app run in the background when the setting is
+        # exactly "allow" or missing, so "default" written out stops it, and this tool never writes it.
+        mode = modes[package] = own.get(package, "allow")
+        # Android ignores the app's own setting when there is one for its uid.
+        states[package] = ("elsewhere" if whole.get(uid, "allow") != "allow" else
+                           "runs" if mode == "allow" else
                            "stopped" if mode in ("ignore", "deny") else "elsewhere")
     return states, modes
 

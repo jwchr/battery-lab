@@ -6,6 +6,7 @@ import os
 import re
 import stat
 import sys
+import threading
 import unittest
 from unittest import mock
 
@@ -33,7 +34,8 @@ esac
 CMD = r"""#!/bin/sh
 [ "$1 $2 $3 $4 $6 $#" = "appops set --user 0 RUN_ANY_IN_BACKGROUND 7" ] || exit 9
 [ -e "$FAKE/refuse" ] && exit 255
-[ -e "$FAKE/deaf" ] || echo "$7" > "$FAKE/state/$5"
+# Like Android: "allow" is what an app has with nothing set, so setting it removes the line. "default" stays as a line.
+if [ ! -e "$FAKE/deaf" ]; then if [ "$7" = allow ]; then rm -f "$FAKE/state/$5"; else echo "$7" > "$FAKE/state/$5"; fi; fi
 [ ! -e "$FAKE/then-gone" ] || : > "$FAKE/devices"
 """
 DUMPSYS = r"""#!/bin/sh
@@ -43,8 +45,7 @@ echo "AppOps Service state:"
 while read -r package uid; do
   echo "  Uid u0a$((uid - 10000)):"
   [ -e "$FAKE/state/uid-$uid" ] && echo "      RUN_ANY_IN_BACKGROUND: mode=$(cat "$FAKE/state/uid-$uid")"
-  mode=$(cat "$FAKE/state/$package" 2>/dev/null || echo default)
-  [ "$mode" = default ] || { echo "    Package $package:"; echo "      RUN_ANY_IN_BACKGROUND ($mode):"; }
+  [ ! -e "$FAKE/state/$package" ] || { echo "    Package $package:"; echo "      RUN_ANY_IN_BACKGROUND ($(cat "$FAKE/state/$package")):"; }
 done < "$FAKE/apps"
 exit 0
 """
@@ -112,7 +113,7 @@ class Background(ChangesTest):
         self.refused("another setting", changes.stop, MAPS)
 
     def test_no_app_with_a_setting_is_a_real_answer_but_an_unknown_form_is_not(self):
-        self.assertEqual({"default"}, set(changes.apps("phone:1")[1].values()))
+        self.assertEqual({"allow"}, set(changes.apps("phone:1")[1].values()))
         for extra in ("  User u0a201:\n      RUN_ANY_IN_BACKGROUND (ignore):\n",
                       "  Uid u0a201:\n    Package com.example.chat:\n      RUN_ANY_IN_BACKGROUND = ignore\n"):
             self.phone.write("extra", extra)
@@ -122,30 +123,42 @@ class Background(ChangesTest):
                       "  Op mode watchers:\n    Op RUN_ANY_IN_BACKGROUND:\n      #0: ModeCallback{op=RUN_ANY_IN_BACKGROUND}\n"):
             self.phone.write("extra", extra)
             with self.subTest(extra):
-                self.assertEqual("default", changes.apps("phone:1")[1][CHAT])
+                self.assertEqual("allow", changes.apps("phone:1")[1][CHAT])
 
     def test_stop_and_undo_put_back_exactly_what_was_there(self):
-        for old in ("allow", "default"):
-            with self.subTest(old):
-                self.set(CHAT, old)
-                self.set(GAME, "deny")
-                change = changes.stop(CHAT)
-                self.assertEqual(old, self.state()[CHAT])
-                self.assertIn("Done.", changes.run(change))
-                self.assertEqual({CHAT: "ignore", GAME: "deny"}, self.state())
-                entry, = changes.saved()
-                self.assertEqual(({CHAT: old}, "done"), (entry["before"], entry["state"]))
-                self.assertIn("Put back", changes.run(changes.undo("background", entry["id"])))
-                self.assertEqual({CHAT: old, GAME: "deny"}, self.state())
-                self.assertEqual([], changes.saved())
-                with self.assertRaisesRegex(changes.Refused, "no longer in the undo list"):
-                    changes.undo("background", entry["id"])
+        self.set(GAME, "deny")
+        change = changes.stop(CHAT)
+        self.assertEqual({GAME: "deny"}, self.state())
+        self.assertIn("Done.", changes.run(change))
+        self.assertEqual({CHAT: "ignore", GAME: "deny"}, self.state())
+        entry, = changes.saved()
+        self.assertEqual(({CHAT: "allow"}, "done"), (entry["before"], entry["state"]))
+        self.assertIn("Put back", changes.run(changes.undo("background", entry["id"])))
+        # No line is left for the app, as before. "default" written out would keep it stopped on a real phone.
+        self.assertEqual({GAME: "deny"}, self.state())
+        self.assertEqual([f"cmd appops set --user 0 {CHAT} {OP} ignore", f"cmd appops set --user 0 {CHAT} {OP} allow"],
+                         self.made())
+        self.assertEqual([], changes.saved())
+        with self.assertRaisesRegex(changes.Refused, "no longer in the undo list"):
+            changes.undo("background", entry["id"])
+
+    def test_default_written_out_is_never_sent_and_never_counts_as_running(self):
+        with self.assertRaisesRegex(phone.PhoneError, "not a setting"):
+            phone.change_command("background", CHAT, "default")
+        self.set(CHAT, "default")
+        self.set("uid-10202", "default")
+        self.assertEqual({CHAT: "elsewhere", GAME: "elsewhere", MAPS: "runs"}, changes.apps("phone:1")[0])
+        self.refused("another setting", changes.stop, CHAT)
+        os.makedirs(self.support)
+        self.phone.write("support/changes.json", json.dumps([{
+            "id": 1, "kind": "background", "state": "done", "time": "2026-12-01 10:00:00", "before": {MAPS: "default"}}]))
+        self.refused("can't be read", changes.undo, "background", 1)
 
     def test_the_old_value_is_saved_before_the_phone_is_touched(self):
         with mock.patch.object(phone, "change", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
             changes.run(changes.stop(CHAT))
         entry, = changes.saved()
-        self.assertEqual(({CHAT: "default"}, "started"), (entry["before"], entry["state"]))
+        self.assertEqual(({CHAT: "allow"}, "started"), (entry["before"], entry["state"]))
         self.assertEqual(0o600, stat.S_IMODE(os.stat(os.path.join(self.support, "changes.json")).st_mode))
 
     def test_an_undo_cut_short_is_not_known_to_have_worked(self):
@@ -194,14 +207,14 @@ class Background(ChangesTest):
         changes.run(changes.stop(GAME))
         changes.run(changes.stop(CHAT))
         left = (self.state(), self.made(), changes.saved())
-        self.assertEqual([{GAME: "default"}, {CHAT: "default"}], [entry["before"] for entry in left[2]])
+        self.assertEqual([{GAME: "allow"}, {CHAT: "allow"}], [entry["before"] for entry in left[2]])
         with self.assertRaisesRegex(changes.Refused, "no longer in the undo list"):
             changes.run(old_page)
         self.assertEqual(left, (self.state(), self.made(), changes.saved()))
 
     def test_a_phone_that_changed_after_the_confirm_screen_is_left_alone(self):
         change = changes.stop(CHAT)
-        self.set(CHAT, "allow")
+        self.set(CHAT, "deny")
         self.refused("changed since", changes.run, change)
         self.assertEqual([], changes.saved())
 
@@ -330,8 +343,47 @@ class Pages(ChangesTest, base.Page):
         body = self.get(undo)[1]
         self.assertEqual({CHAT: "ignore"}, self.state())
         self.press(undo, self.token(body))
-        self.assertEqual({CHAT: "default"}, self.state())
+        self.assertEqual({}, self.state())
         self.assertNotIn("undo-", self.get("/toolkit/background")[1])
+
+    def test_a_second_tap_while_the_first_is_at_work_is_not_called_out_of_date(self):
+        # The real page answers requests side by side, so the second tap arrives while the first is at work.
+        mac_dashboard = sys.modules["mac_dashboard"]
+        web = mac_dashboard.Server(("127.0.0.1", 0), mac_dashboard.Handler)
+        self.addCleanup(web.server_close)
+        self.addCleanup(web.shutdown)
+        threading.Thread(target=web.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+        self.port = web.server_address[1]
+        self.enterContext(mock.patch.object(mac_dashboard, "ALLOWED_HOSTS", {f"127.0.0.1:{self.port}"}))
+        link = f"/toolkit/background/{CHAT}"
+        token = self.token(self.get(link)[1])
+        started, finish, real = threading.Event(), threading.Event(), changes.run
+
+        def slow(change):
+            started.set()
+            finish.wait(20)
+            return real(change)
+        with mock.patch.object(changes, "run", slow):
+            first = threading.Thread(target=self.press, args=(link, token))
+            first.start()
+            self.assertTrue(started.wait(20))
+            answer = self.press(link, token)
+            self.assertEqual((303, "/toolkit/background"), (answer.status, answer.headers["Location"]))
+            body = self.get("/toolkit/background")[1]
+            self.assertIn("Still working on it", body)
+            self.assertNotIn("out of date", body)
+            finish.set()
+            first.join(20)
+        self.assertIn("Done. The phone shows the new setting.", self.get("/toolkit/background")[1])
+        self.assertEqual(1, len(self.made()))
+
+    def test_a_running_photo_copy_is_named_as_the_reason(self):
+        dashboard = sys.modules["mac_dashboard"]
+        change = changes.stop(CHAT)
+        with mock.patch.object(dashboard.photos, "current", mock.Mock(running=True)):
+            self.assertIn("photo copy is using the phone, so nothing was changed", dashboard.change_press(change))
+            self.assertIn("photo copy is using the phone, so no backup was made", dashboard.history_press())
+        self.assertEqual(({}, []), (self.state(), self.made()))
 
     def test_speed_through_the_pages(self):
         body = self.get("/toolkit/speed")[1]

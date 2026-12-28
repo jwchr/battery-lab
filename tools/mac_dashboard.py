@@ -152,9 +152,9 @@ color:#1e3550;background:#fbf8f2}h1{font-size:26px}h2{font-size:16px;margin-top:
 table{border-collapse:collapse;width:100%;font-size:12.5px}td,th{border-bottom:1px solid #eae4da;padding:4px 6px;text-align:left}
 .quiet{color:#7c8592}.spark{width:100%;height:90px;background:#fff;border:1px solid #ece5d8;border-radius:8px}
 pre{background:#fff;border:1px solid #ece5d8;border-radius:8px;padding:10px;white-space:pre-wrap}
-.btn{display:inline-block;padding:6px 12px;border-radius:14px;background:#24456b;color:#fff;text-decoration:none}
+.btn{display:inline-flex;align-items:center;min-height:44px;padding:6px 16px;border-radius:14px;background:#24456b;color:#fff;text-decoration:none}
 *{box-sizing:border-box}header{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:baseline;justify-content:space-between}
-header h1{margin:0}nav{display:flex;gap:8px;margin:12px 0 20px}nav a{padding:8px 14px;border-radius:14px;color:#24456b;
+header h1{margin:0}header .quiet{margin-left:auto}nav{display:flex;gap:8px;margin:12px 0 20px}nav a{display:inline-flex;align-items:center;min-height:44px;padding:8px 14px;border-radius:14px;color:#24456b;
 text-decoration:none;border:1px solid #cdd6e0}nav a[aria-current]{background:#24456b;color:#fff;border-color:#24456b}
 .tools{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:12px;padding:0;list-style:none}
 .tools a{display:block;height:100%;padding:14px 16px;background:#fff;border:1px solid #ece5d8;border-radius:12px;
@@ -211,6 +211,7 @@ TOKENS = collections.OrderedDict()  # {token: (page, what it does)}, one per for
 NOTICE = {}  # {page: what the last button press on it did}, shown once.
 FORMS = threading.Lock()  # For the two above.
 READING = threading.Lock()  # Held by the one page that is reading the phone.
+WORKING = set()  # Pages whose button is still being carried out. Guarded by FORMS.
 
 
 def button(path, label, action):
@@ -259,6 +260,8 @@ def history_page():
 
 
 def history_press():
+    if photo_copy_running():
+        return COPYING.format("no backup was made")
     try:
         folder, facts, good = history.backup()
         return (f"Backed up {facts['readings']:,} readings." if good else
@@ -334,7 +337,7 @@ def photos_stop():
     return "Stopping after this file."
 
 
-MODES = {"allow": "Can run", "default": "Can run", "ignore": "Stopped", "deny": "Stopped"}
+MODES = {"allow": "Can run", "ignore": "Stopped", "deny": "Stopped"}
 
 
 def pace(value):
@@ -409,7 +412,16 @@ def confirm_page(kind, choice):
             + button(f"/toolkit/{kind}/{choice}", label, lambda: change_press(change)))
 
 
+COPYING = "The photo copy is using the phone, so {}. Stop the copy on the Photos page, or wait for it to finish."
+
+
+def photo_copy_running():
+    return bool(photos.current and photos.current.running)
+
+
 def change_press(change):
+    if photo_copy_running():
+        return COPYING.format("nothing was changed")
     try:
         return changes.run(change)
     except phone.PhoneError as e:
@@ -492,6 +504,7 @@ class Server(http.server.ThreadingHTTPServer):
 
 class Handler(http.server.BaseHTTPRequestHandler):
     timeout = 30  # For a connection that goes quiet.
+    server_version, sys_version = "toolkit", ""  # Not the Python version, on any answer.
 
     def one(self, name):
         """A header that was sent exactly once, or None."""
@@ -502,6 +515,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """(where the request came in, what it may open): "page" for anything, "menu" for the menu only, None for
         nothing. The host name is checked first, so a web page can't reach the dashboard through DNS rebinding (a
         hostile name re-pointed at 127.0.0.1)."""
+        if self.headers.defects:  # A broken line hides every header after it from the checks below.
+            return None, None
         host = (self.one("Host") or "").lower()
         if host in ALLOWED_HOSTS:
             # Cloudflare's own headers mean it came through the tunnel, whatever name it carries.
@@ -568,6 +583,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                          "connect-src 'self'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
         # Not "no-referrer": with that, browsers send "Origin: null" with a form, and do_POST needs the real one.
         self.send_header("Referrer-Policy", "same-origin")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if OUTSIDE is not None and (self.one("Host") or "").lower() == OUTSIDE.host:
+            self.send_header("Strict-Transport-Security", "max-age=31536000")
         if copying:
             self.send_header("Refresh", "3")
         self.end_headers()
@@ -588,13 +606,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
             path, action = TOKENS.get(token, (self.path, None))
             if page in PRESSED and path == self.path:
                 TOKENS.pop(token, None)
+                if action:
+                    WORKING.add(page)
+                elif page in WORKING:
+                    # A second tap on a button that is still at work. "Nothing was done" would be false.
+                    NOTICE[page] = "Still working on it. Open this page again in a moment to see the result."
+                    page, again = None, page
             else:
-                page = None
+                page, again = None, None
         if page is None:
-            self.send_error(404)
+            self.go(again) if again else self.send_error(404)
             return
-        with phone.within(PAGE_LIMIT):
-            said = action() if action else "That page was out of date, so nothing was done. Press the button again."
+        try:
+            with phone.within(PAGE_LIMIT):
+                said = action() if action else "That page was out of date, so nothing was done. Press the button again."
+        finally:
+            with FORMS:
+                if action:
+                    WORKING.discard(page)
         with FORMS:
             NOTICE[page] = said
         self.go(page)  # Reloading the next page can't repeat this.

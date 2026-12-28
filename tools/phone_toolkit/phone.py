@@ -206,5 +206,6 @@ def read(serial, name):
     # None of these reads is ever silent or prints to stderr when it works, not even one that finds nothing.
     if result.returncode != 0 or result.stderr.strip() or not text or re.search(
             r"^(Error|Security exception|Permission Denial|Can't find service)", text[:400], re.M):
-        raise PhoneError("The phone did not allow or could not finish this reading. Try again in a moment.")
+        raise PhoneError("The phone did not allow or could not finish this reading. Try again in a moment; "
+                         "if it keeps happening, ask the Battery Lab chat.")
     return text

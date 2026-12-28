@@ -23,6 +23,10 @@ class Refused(phone.PhoneError):
     """Nothing was changed."""
 
 
+class Busy(Refused):
+    """Something else holds the phone. The page says what, when it knows."""
+
+
 def same(a, b):
     try:
         return float(a) == float(b)
@@ -140,8 +144,8 @@ def run(change):
     try:
         return _run(change)
     except history.Later:
-        raise Refused("A backup or another chat is using the phone, so nothing was changed. "
-                      "Try again in a few minutes.") from None
+        raise Busy("A backup or another chat is using the phone, so nothing was changed. "
+                   "Try again in a few minutes.") from None
 
 
 def _run(change):

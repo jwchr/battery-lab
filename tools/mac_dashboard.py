@@ -331,6 +331,7 @@ def photos_page(copying):
 def photos_start(videos=False):
     try:
         photos.start(videos)
+        return "Starting the photo copy."  # Something to show, so a second tap is not called out of date.
     except phone.PhoneError as e:
         return str(e)
 
@@ -427,7 +428,7 @@ def change_press(change):
         return COPYING.format("nothing was changed")
     try:
         return changes.run(change)
-    except history.Later as e:  # A photo copy that started a moment ago is the likeliest holder of the phone.
+    except changes.Busy as e:  # A photo copy that started a moment ago is the likeliest holder of the phone.
         return COPYING.format("nothing was changed") if photo_copy_running() else str(e)
     except phone.PhoneError as e:
         return str(e)

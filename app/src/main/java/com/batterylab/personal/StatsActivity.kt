@@ -422,7 +422,7 @@ class StatsActivity : StyledActivity() {
         section("Drain spread", "How much your drain rate swings from one stretch to the next.", "Each observed " +
             "stretch of discharge from the last 30 days (at least an hour and 4 points, the same stretches as Over time) " +
             "gives one rate in percent per hour. Typical is the median; the range runs from the 10th to the 90th " +
-            "percentile, each the value at position ceil(p × n / 100) of the sorted rates. Needs at least " +
+            "percentile. Needs at least " +
             "${DrainSpreadMath.MIN_STRETCHES} stretches.").apply {
             devices.forEachIndexed { i, (_, name, color) ->
                 val d = spread[i] ?: return@forEachIndexed
@@ -540,8 +540,8 @@ class StatsActivity : StyledActivity() {
         val cents = wh / 1000 * rate
         val fullCharge = prep.fullCharge
         section("What it costs", "${money(cents)} of electricity so far.",
-            if (prep.rateIsSet) "At ${f1(rate)}\u00a2 per kWh, the rate you set." else
-                "At ${f1(rate)}\u00a2 per kWh, the U.S. average home price. Set your own rate from your bill." +
+            (if (prep.rateIsSet) "At ${f1(rate)}\u00a2 per kWh, the rate you set." else
+                "At ${f1(rate)}\u00a2 per kWh, the U.S. average home price. Set your own rate from your bill.") +
                     " Battery side only; charger losses add roughly 15\u201320% at the wall.").apply {
             addTileList(listOfNotNull(
                 Tile(money(fullCharge / 1000 * rate), "per full charge", "${f1(fullCharge)} Wh", "\uD83D\uDCB5"),
@@ -634,7 +634,7 @@ class StatsActivity : StyledActivity() {
             top.forEach { a -> addView(appRow(prep.labels[a.app] ?: a.app, a.percent / most,
                 "${f1(a.percent / d.totalDrop * 100)}%", listOfNotNull("${f1(a.foregroundHours)} h",
                     a.mahUsed?.let { "${fmt(it)} mAh" }, a.activeWatts?.let { String.format(Locale.US, "%.1f W", it) },
-                    a.backgroundServiceHours.takeIf { it >= 0.1 }?.let { "+${f1(it)} h bg" }).joinToString(" \u00b7 "))) }
+                    a.backgroundServiceHours.takeIf { it >= 0.1 }?.let { "+${f1(it)} h in background" }).joinToString(" \u00b7 "))) }
             if (top.isNotEmpty()) addView(label("Share of all battery lost, beyond idle drain, while the app was on screen; then its screen time.",
                 11.5f, Palette.quiet).apply { setPadding(0, dp(8), 0, 0) })
             val candidates = prep.candidates
@@ -656,6 +656,14 @@ class StatsActivity : StyledActivity() {
 
     private fun na(v: Double?, unit: String = "", digits: Int = 1) =
         v?.let { String.format(Locale.US, "%.${digits}f", it) + unit } ?: "unknown"
+
+    /** A signed average error in plain words. It is predicted minus actual, so above zero means it guessed too high. */
+    private fun lean(bias: Double?) = when {
+        bias == null -> "lean unknown"
+        kotlin.math.abs(bias) < 0.05 -> "no lean either way"
+        bias > 0 -> "${f1(bias)} too high on average"
+        else -> "${f1(-bias)} too low on average"
+    }
 
     private fun LinearLayout.auditRow(title: String, lines: List<String>) {
         addView(label(title, 13f, ink, bold = true).apply { setPadding(0, dp(12), 0, dp(2)) })
@@ -716,8 +724,8 @@ class StatsActivity : StyledActivity() {
                 for (h in card) {
                     if (h.n == 0 && h.androidN == 0) continue
                     addView(label("${h.hours} hours ahead", 13f, ink, bold = true).apply { setPadding(0, dp(6), 0, dp(2)) })
-                    addView(label("Battery Lab: off by ${na(h.labMae, " pts")} (bias ${na(h.labBias, "")}, n=${h.n})" +
-                        (if (h.androidN > 0) "\nAndroid: off by ${na(h.androidMae, " pts")} (bias ${na(h.androidBias, "")}, n=${h.androidN})" +
+                    addView(label("Battery Lab: off by ${na(h.labMae, " pts")} (${lean(h.labBias)}, ${h.n} checked)" +
+                        (if (h.androidN > 0) "\nAndroid: off by ${na(h.androidMae, " pts")} (${lean(h.androidBias)}, ${h.androidN} checked)" +
                             (if (h.androidN < h.n) "\nOn those same ${h.androidN}, Battery Lab: off by ${na(h.pairedLabMae, " pts")}" else "") else ""),
                         12.5f, Palette.body))
                 }
@@ -917,7 +925,7 @@ class StatsActivity : StyledActivity() {
     private fun renderJournal(prep: StatsPrecomputer.Journal, now: Long) {
         val entries = prep.rows
         section("Change journal", "What changed, and did it matter?",
-            "Battery Lab notes software updates by itself. Add your own changes so their effect on idle drain can be checked.").apply {
+            "Battery Lab notes software updates by itself. Add your own changes so their effect on idle drain can be checked. Long-press an entry to delete it.").apply {
             if (entries.isEmpty()) addView(label("Nothing yet.", 12.5f, Palette.quiet).apply { setPadding(0, dp(8), 0, 0) })
             entries.forEach { row ->
                 val e = row.entry
@@ -1223,7 +1231,8 @@ class StatsActivity : StyledActivity() {
         }
         return java.text.SimpleDateFormat(pattern, Locale.getDefault()).format(Date(ms))
     }
-    private fun distance(m: Double) = if (m >= 1000) "${f1(m / 1000)} km" else "${fmt(m)} m"
+    /** Miles, like the "300 Wh per mile" beside it; feet under a tenth of a mile. */
+    private fun distance(m: Double) = if (m >= 160.9) "${f1(m / 1609.0)} mi" else "${fmt(m * 3.281)} ft"
     private fun hoursOrMinutes(h: Double) = if (h < 1.5) "${fmt(h * 60)} min" else durationHours(h)
     private fun hourName(h: Int) = when (h) { 0 -> "midnight"; 12 -> "noon"; in 1..11 -> "$h AM"; else -> "${h - 12} PM" }
 }

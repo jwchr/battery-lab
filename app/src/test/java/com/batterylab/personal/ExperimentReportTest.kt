@@ -87,21 +87,21 @@ class ExperimentReportTest {
 
     @Test fun singleCountedRunUsesSingularText() {
         val arm = armDetail(listOf(run(0)), "baseline")
-        assertEquals("Baseline: 1 run, median 1.00 pp/hour (1.00 to 1.00), " +
+        assertEquals("Baseline: 1 run, median 1.00% per hour (1.00 to 1.00), " +
             "about 2.00 h each, from Samsung's widget.", armDetailText(arm))
     }
 
     @Test fun countedArmTextIncludesRatesDurationAndSetAsideCount() {
         val arm = armDetail(listOf(run(0, rate = 1.0), run(4, rate = 3.0),
             run(8, quarantine = "Synthetic exclusion")), "baseline")
-        assertEquals("Baseline: 2 runs, median 2.00 pp/hour (1.00 to 3.00), " +
+        assertEquals("Baseline: 2 runs, median 2.00% per hour (1.00 to 3.00), " +
             "about 2.00 h each, from Samsung's widget. 1 set aside.", armDetailText(arm))
     }
 
     @Test fun countedArmTextOmitsMissingDuration() {
         val arm = armDetail(listOf(run(0, rate = 1.0), run(4, rate = 3.0)), "baseline")
             .copy(meanHours = null)
-        assertEquals("Baseline: 2 runs, median 2.00 pp/hour (1.00 to 3.00), " +
+        assertEquals("Baseline: 2 runs, median 2.00% per hour (1.00 to 3.00), " +
             "from Samsung's widget.", armDetailText(arm))
     }
 

@@ -24,7 +24,7 @@ internal fun experimentStatusText(result: ExperimentResult): String {
         reason != null -> "(set aside: $reason)"
         result.experiment.abandonedMs != null -> "(set aside)"
         result.quarantine == "Still running" -> "(still running)"
-        result.rate != null -> String.format(Locale.US, "(%.2f pp/hour)", result.rate)
+        result.rate != null -> String.format(Locale.US, "(%.2f%% per hour)", result.rate)
         else -> ""
     }
 }

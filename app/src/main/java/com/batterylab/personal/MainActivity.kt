@@ -401,7 +401,7 @@ class MainActivity : StyledActivity() {
         section("Ring Bluetooth", "Direct Ring reading", "Optional fallback when the widget is unavailable. " +
             "Each request wakes the Ring, so it is off by default.").apply {
             addView(label("Selected: ${ringAddress ?: "None"}", 13f, quiet))
-            addView(label("Periodic Ring sampling: ${if (l.ringEnabled) "ON" else "OFF"}. " +
+            addView(label("Ring monitoring: ${if (l.ringEnabled) "ON" else "OFF"}. " +
                 "The default is OFF to avoid influencing your battery tests.", 13f, quiet))
             button("Choose paired Ring") { chooseRing() }
             button("Read Ring battery now") {
@@ -436,10 +436,10 @@ class MainActivity : StyledActivity() {
                 setRingMonitoring(!l.ringEnabled)
             }
             val event = l.event
-            if (event != null) addView(label("Last BLE diagnostic: $event", 12f, quiet))
+            if (event != null) addView(label("Last Bluetooth result: $event", 12f, quiet))
         }
 
-        section("Experiment", "What costs the Ring battery?", "Run each arm for similar durations, ideally starting " +
+        section("Ring test", "What costs the Ring battery?", "Run each arm for similar durations, ideally starting " +
             "near the same charge, and alternate the order. Only Ring monitoring polls Bluetooth; the others keep it off.").apply {
             val active = l.active
             if (active != null) {
@@ -477,7 +477,7 @@ class MainActivity : StyledActivity() {
                 // The headline and its range come from the same comparison.
                 val ci = c.chosen
                 addView(label("${modeName(armB)} − ${modeName(armA)}: ${if (diff > 0) "+" else ""}" +
-                    "${f(diff)} pp/hour", 15f, ink, true))
+                    "${f(diff)}% per hour", 15f, ink, true))
                 addView(label(buildString {
                     append("${c.nA} vs ${c.nB} runs. ")
                     if (ci != null) append("95% range ${f(ci.low)} to ${f(ci.high)} (${if (ci === c.paired) "paired" else "Welch"}). ")
@@ -704,7 +704,7 @@ class MainActivity : StyledActivity() {
                             add("same since ${time.format(java.util.Date(same))}")
                         if (projection != null) add("about ${f1(projection.percentPerHour)}% an hour")
                         else if (last != null && last.charging != true && status != "Full")
-                            add(if (historyRate != null) "this stretch still calibrating" else "needs 4% drop")
+                            add(if (historyRate != null) "this stretch still calibrating" else "needs a 4% drop first")
                     }.joinToString(" · ").ifEmpty { "Waiting for the first reading" }
                     textSize = 11.5f; setTextColor(Palette.quiet)
                 })
@@ -729,7 +729,7 @@ class MainActivity : StyledActivity() {
                     last?.charging == true && last.percent == 100 -> "Full" to "on charger"
                     // No live estimate: say why instead of a bare dash.
                     last == null -> "—" to "waiting"
-                    !fresh -> "—" to "stale signal"
+                    !fresh -> "—" to "no recent reading"
                     last.charging == true -> "—" to "charging"
                     // A full wearable may still be in its case; don't count down yet.
                     last.percent == 100 && last.source == SamsungWidgetSource.SOURCE -> "—" to "full"
@@ -747,7 +747,7 @@ class MainActivity : StyledActivity() {
                     textSize = 11f; setTextColor(Palette.quiet)
                 })
                 if (projection != null || chargeMs != null || unit.endsWith("(est.)")) addView(TextView(this@MainActivity).apply {
-                    text = if (chargeMs != null && projection == null) "Android" else "Battery Lab"
+                    text = if (chargeMs != null && projection == null) "Android's estimate" else "Battery Lab's estimate"
                     textSize = 9.5f; setTextColor(Palette.quiet)
                 })
             })
@@ -771,12 +771,12 @@ class MainActivity : StyledActivity() {
             tag = if (connected) "Connected" else "Off").apply {
             if (!connected) {
                 addView(label("Not connected. Android will ask you to allow Battery Lab to use the widget.", 13f, quiet))
-                button("Connect Samsung Battery widget") { connectWidget() }
+                button("Connect Samsung's Battery widget") { connectWidget() }
                 return@apply
             }
             val snap = l.widget
             if (snap == null || snap.slots.isEmpty()) {
-                addView(label("Connected, but no battery values were readable yet. Tap Read now in a few seconds.", 13f, quiet))
+                addView(label("Connected, but no battery values were readable yet. Tap Read widget now in a few seconds.", 13f, quiet))
             } else {
                 val phone = l.phone
                 addView(label("Widget read ${BatteryStore.format(snap.timeMs)}. Tap a device to label it once.", 13f, quiet))
@@ -785,9 +785,9 @@ class MainActivity : StyledActivity() {
                     addView(label("Unlabeled devices are not recorded. Compare with your home-screen widget to label them.", 12f, quiet))
             }
             button("Read widget now") { refreshWidget(); render(force = true) }
-            button("Disconnect widget source") {
+            button("Disconnect Samsung's Battery widget") {
                 confirm("Disconnect Samsung's Battery widget?", "Ring and Watch readings stop until you connect it again. Your history stays.",
-                    "Disconnect widget source", "Cancel") {
+                    "Disconnect", "Cancel") {
                     SamsungWidgetSource.disconnect(this@MainActivity)
                     widgetSnapshot = null
                     render()
@@ -1012,7 +1012,7 @@ class MainActivity : StyledActivity() {
                 }
             } else {
                 queueProbe(BatteryStore.RING_ID, error ?: "Unknown BLE error")
-                toast("Ring BLE failed: ${error ?: "Unknown"}. Manual entry is available.")
+                toast("Couldn't read the Ring over Bluetooth (${error ?: "unknown"}). You can enter the % yourself.")
                 failed()
                 render()
             }
@@ -1117,7 +1117,7 @@ class MainActivity : StyledActivity() {
                         store.activeExperiment() != null -> "Finish current test first"
                         ExperimentEndpoint.startPending(testStartingSinceMs, now) -> "A test is already starting"
                         mode == "monitoring" && PollScheduler.ringAddress(app) == null ->
-                            "A monitored test polls the Ring over BLE. Choose your paired Ring first."
+                            "A monitored test reads the Ring over Bluetooth. Choose your paired Ring first."
                         else -> {
                             // A replacement inherits the original monitoring setting.
                             testStartingWasMonitoring = ExperimentEndpoint.monitoringBeforeStart(testStartingSinceMs,
@@ -1220,7 +1220,7 @@ class MainActivity : StyledActivity() {
                             if (done) { PollScheduler.setRingEnabled(app, false); PollScheduler.setRingBeforeTest(app, null) }
                         }
                     }
-                    if (finished) "Experiment finished" else "That test is no longer running; nothing saved"
+                    if (finished) "Test finished" else "That test is no longer running; nothing saved"
                 } catch (e: Exception) { "Couldn't finish the test. Try again in a moment." }
                 showExperimentResult(message, done)
             }
@@ -1281,7 +1281,7 @@ class MainActivity : StyledActivity() {
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "text/csv"
-            putExtra(Intent.EXTRA_TITLE, "battery-lab-${System.currentTimeMillis()}.csv")
+            putExtra(Intent.EXTRA_TITLE, "battery-lab-${java.text.SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(java.util.Date())}.csv")
         }
         launchSafely(FILE_PICKER_UNAVAILABLE) { startActivityForResult(intent, EXPORT_CSV) }
     }
@@ -1428,6 +1428,17 @@ class BatteryGraph(context: android.content.Context, private val series: List<Li
                    private val unitsPerMa: Double? = null) : View(context) {
     enum class Metric(val label: String) {
         PERCENT("Charge"), VOLTAGE("Voltage"), CURRENT("Current"), POWER("Power"), TEMP("Temp")
+    }
+
+    companion object {
+        /** The unit of the numbers on the axis; null where each number already carries it. */
+        fun unit(metric: Metric) = when (metric) {
+            Metric.PERCENT -> null
+            Metric.VOLTAGE -> "mV"
+            Metric.CURRENT -> "mA"
+            Metric.POWER -> "W"
+            Metric.TEMP -> "\u00b0C"
+        }
     }
 
     var metric = Metric.PERCENT
@@ -1585,6 +1596,12 @@ class BatteryGraph(context: android.content.Context, private val series: List<Li
             canvas.drawLine(left, y, right, y, paint)
             paint.style = Paint.Style.FILL; paint.color = Palette.quiet
             canvas.drawText(label, 0f, y + 4f * d, paint)
+        }
+        // The axis numbers have no room for a unit, so it is named once, under the top line.
+        unit(metric)?.let {
+            paint.textAlign = Paint.Align.RIGHT
+            canvas.drawText(it, right - 3f * d, top + 11f * d, paint)
+            paint.textAlign = Paint.Align.LEFT
         }
         if (metric == Metric.CURRENT && lo < 0 && hi > 0) {
             paint.style = Paint.Style.STROKE; paint.color = Palette.quiet

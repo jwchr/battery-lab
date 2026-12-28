@@ -74,7 +74,7 @@ class ScreenTextTest {
         assertEquals("(set aside)", experimentStatusText(running.copy(experiment = experiment.copy(abandonedMs = 2L))))
         val ended = running.copy(experiment = experiment.copy(endMs = 2L, endPct = 79))
         assertEquals("(set aside: Charged during the run)", experimentStatusText(ended.copy(quarantine = "Charged during the run")))
-        assertEquals("(1.25 pp/hour)", experimentStatusText(ended.copy(quarantine = null, endpointRate = 1.25)))
+        assertEquals("(1.25% per hour)", experimentStatusText(ended.copy(quarantine = null, endpointRate = 1.25)))
     }
 
     @Test fun readingSourcesUseFriendlyLabels() {

@@ -179,12 +179,18 @@ def find():
     if listed.returncode != 0:
         raise PhoneError("The adb helper on this Mac did not answer.")
     lines = [line.split("\t") for line in listed.stdout.decode("utf-8", "replace").splitlines()[1:] if "\t" in line]
-    phones = {}
+    phones, slow = {}, False
     for serial, state in (line[:2] for line in lines):
         if state != "device":
             continue
         # One line per value, so a missing one can't shift the others.
-        facts = shell(serial, IDENTIFY, timeout=20).stdout.decode("utf-8", "replace").replace("\r\n", "\n")
+        try:
+            facts = shell(serial, IDENTIFY, timeout=20).stdout.decode("utf-8", "replace").replace("\r\n", "\n")
+        except PhoneError as e:
+            if str(e) != SLOW:
+                raise
+            slow = True  # A Watch that is out of reach but still listed must not hide the phone.
+            continue
         values = dict(line.split("=", 1) for line in facts.split("\n") if "=" in line)
         if (values.get("history") == "yes" and values.get("qemu") != "1"
                 and "watch" not in values.get("kind", "").split(",")):
@@ -194,6 +200,8 @@ def find():
         return next(iter(phones.values()))
     if phones:
         raise PhoneError("More than one phone with Battery Lab is connected. Disconnect one and try again.")
+    if slow:
+        raise PhoneError(SLOW)
     if any(line[1] == "unauthorized" for line in lines):
         raise PhoneError("The phone is asking whether to trust this Mac. Unlock it and allow debugging.")
     raise PhoneError("Can't reach the phone. Check that it is on the home Wi-Fi with Wireless debugging on.")

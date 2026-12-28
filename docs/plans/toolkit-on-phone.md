@@ -102,7 +102,8 @@ repo is public. Tests use `toolkit.example.com` and `john@example.com`.
      by cloudflared and the count stays 0. Cloudflare's own check passes that session, so only this
      shows that lock 2 works.
    - with the right tag, the same session gets through
-6. Install and start the page job, in place of the stand-in on the same port. Check:
+6. Install and start the page job, in place of the stand-in on the same port. The page
+   reads `web.json` only when it starts, so run `web.py install page` again after each change to it. Check:
    - signed out: every path shows the sign-in, no page content
    - another email in the settings file: refused by the page
    - Jeff signs in on his phone and opens a read-only tool

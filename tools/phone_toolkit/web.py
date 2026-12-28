@@ -100,8 +100,12 @@ def config(settings):
 
 
 def _git(*args):
-    return subprocess.run(["git", "-C", TOOLS, *args], capture_output=True, timeout=10,
-                          env={**os.environ, "TZ": "America/New_York"}).stdout.decode("utf-8", "replace").strip()
+    """What git says, or None if it can't say."""
+    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+        out = subprocess.run(["git", "-C", TOOLS, *args], capture_output=True, timeout=10,
+                             env={**os.environ, "TZ": "America/New_York"})
+        if out.returncode == 0:
+            return out.stdout.decode("utf-8", "replace").strip()
 
 
 def stamp():
@@ -110,10 +114,7 @@ def stamp():
     with contextlib.suppress(OSError):
         with open(os.path.join(TOOLS, "version.txt"), encoding="utf-8") as f:
             return f.read().strip()
-    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-        return _git("log", "-1", "--abbrev=8", "--date=format-local:%y%m%d %H%M",
-                    "--format=%h · %cd") or "version unknown"
-    return "version unknown"
+    return _git("log", "-1", "--abbrev=8", "--date=format-local:%y%m%d %H%M", "--format=%h · %cd") or "version unknown"
 
 
 def _folder():
@@ -165,7 +166,7 @@ def install_page():
     if phone.PORT is None:
         raise Problem(phone.BAD_PORT)
     version = stamp()
-    if version == "version unknown" or _git("status", "--porcelain", "--", TOOLS):
+    if version == "version unknown" or _git("status", "--porcelain", "--", TOOLS) != "":
         raise Problem("Install from a clean copy of the project, so the version on the page is true.")
     _folder()
     _stop(PAGE)
@@ -194,17 +195,31 @@ def install_tunnel():
         raise Problem("cloudflared was not found on this Mac.")
     _folder()
     path = os.path.join(SUPPORT, "tunnel-config.json")
-    _write(path, json.dumps(config(settings), indent=1))
-    if subprocess.run([CLOUDFLARED, "tunnel", "--config", path, "ingress", "validate"], capture_output=True,
-                      timeout=30, stdin=subprocess.DEVNULL).returncode != 0:
-        raise Problem("cloudflared did not accept the settings, so the tunnel was not started.")
+    new = path + ".new"  # The one in use is replaced only by one that cloudflared accepts.
+    try:
+        _write(new, json.dumps(config(settings), indent=1))
+        if subprocess.run([CLOUDFLARED, "tunnel", "--config", new, "ingress", "validate"], capture_output=True,
+                          timeout=30, stdin=subprocess.DEVNULL).returncode != 0:
+            raise Problem("cloudflared did not accept the settings, so nothing was changed.")
+        os.replace(new, path)
+    except subprocess.TimeoutExpired:
+        raise Problem("cloudflared took too long to check the settings, so nothing was changed.") from None
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(new)
     _start(TUNNEL, [CLOUDFLARED, "tunnel", "--config", path, "--loglevel", "warn", "run"])
 
 
 def remove():
-    """The off switch. The tunnel goes first, so the address stops even if the page doesn't."""
-    _stop(TUNNEL)
-    _stop(PAGE)
+    """The off switch. If one of the two won't stop, the other still does, and either is enough to cut the address off."""
+    problems = []
+    for label in (TUNNEL, PAGE):
+        try:
+            _stop(label)
+        except Problem as e:
+            problems.append(str(e))
+    if problems:
+        raise Problem(" ".join(problems))
 
 
 def main(arguments):

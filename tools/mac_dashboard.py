@@ -208,7 +208,7 @@ def toolkit_menu():
 
 
 TOKENS = collections.OrderedDict()  # {token: (page, what it does)}, one per form shown. Each works once.
-NOTICE = []  # What the last button press did, shown once.
+NOTICE = {}  # {page: what the last button press on it did}, shown once.
 FORMS = threading.Lock()  # For the two above.
 READING = threading.Lock()  # Held by the one page that is reading the phone.
 
@@ -225,9 +225,10 @@ def button(path, label, action):
             f"<button class=btn>{html.escape(label)}</button></form>")
 
 
-def told():
+def told(page):
     with FORMS:
-        return "".join(f"<p class=summary>{html.escape(NOTICE.pop())}</p>" for _ in NOTICE[:1])
+        said = NOTICE.pop(page, None)
+    return f"<p class=summary>{html.escape(said)}</p>" if said else ""
 
 
 def history_page():
@@ -252,7 +253,7 @@ def history_page():
              ("Last automatic try", history.last_log() or "none yet")]
     if odd:
         rows.append(("Copies to check", f"{len(odd)} with fewer readings than the backup before"))
-    return (f"<div class=result>{told()}{look.summary(says)}{look.table('Backups on this Mac', ['', ''], rows)}"
+    return (f"<div class=result>{told('/toolkit/history')}{look.summary(says)}{look.table('Backups on this Mac', ['', ''], rows)}"
             + button("/toolkit/history", "Back up now", history_press) + "<p class=quiet>Copies the history from the phone and checks "
             "the copy. Nothing on the phone is changed, and no backup is ever deleted or replaced.</p></div>" + ALL_TOOLS)
 
@@ -296,14 +297,14 @@ def photos_page(copying):
         done = job.copied + job.already + job.failed
         rows = [("Copied", f"{job.copied:,}"), ("Already on the Mac", f"{job.already:,}"),
                 ("Could not be copied", f"{job.failed:,}")]
-        return (f"<div class=result>{told()}" + look.summary(
+        return (f"<div class=result>{told('/toolkit/photos')}" + look.summary(
             f"Copying: {done:,} of {job.total:,} files, {job.done_size / 1e9:.1f} of {job.total_size / 1e9:.1f} GB."
             if job.total else "Getting the list from the phone.")
             + (look.summary("Waiting for another chat to finish with the phone.") if job.waiting else "")
             + f"<progress aria-label='Copied so far' {f'max={max(job.total_size, 1)} value={job.done_size}' if job.total else ''}></progress>"
             + look.table("So far", ["", ""], rows) + button("/toolkit/photos/stop", "Stop", photos_stop) + "<p class=quiet>You can "
             "leave this page. Keep the dashboard running and the phone on the home Wi-Fi.</p></div>" + end)
-    result = f"<div class=result>{told()}{look.summary(photos_done(job)) if job else ''}"
+    result = f"<div class=result>{told('/toolkit/photos')}{look.summary(photos_done(job)) if job else ''}"
     try:
         found = photos.listing(phone.find())
     except phone.PhoneError as e:
@@ -429,7 +430,7 @@ def change_page(path):
     except readers.Unreadable:
         content = look.summary("The phone answered, but in a form this tool doesn't know. Nothing was changed.")
     back = f"<a class='btn plain' href='/toolkit/{kind}'>Back</a> " if choice else ""
-    return f"<div class=result>{told()}{content}</div>{back}{ALL_TOOLS}"
+    return f"<div class=result>{told(f'/toolkit/{kind}')}{content}</div>{back}{ALL_TOOLS}"
 
 
 CHANGES = {"background": ("Stop background apps", "Keep an app from running when you aren't using it"),
@@ -463,7 +464,7 @@ def content(path, title, copying):
     if copying:
         return photos_page(copying)
     if not READING.acquire(blocking=False):
-        return f"<div class=result>{told() if path in PRESSED else ''}{look.summary(BUSY)}</div>{ALL_TOOLS}"
+        return f"<div class=result>{told(path)}{look.summary(BUSY)}</div>{ALL_TOOLS}"
     try:
         if path == "/toolkit/photos":
             return photos_page(copying)
@@ -473,8 +474,10 @@ def content(path, title, copying):
             return toolkit_result(path.removeprefix("/toolkit/"))
         try:
             return "<a class=btn href='/'>Pull again</a>" + page()
-        except Exception as e:  # keep serving if adb or the copy fails
+        except phone.PhoneError as e:
             return f"<p>Couldn't read the phone: {html.escape(str(e))}</p>"
+        except Exception as e:  # keep serving; the type only, because the text can hold a path
+            return f"<p>Couldn't read the phone ({type(e).__name__}).</p>"
     finally:
         READING.release()
 
@@ -593,7 +596,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         with phone.within(PAGE_LIMIT):
             said = action() if action else "That page was out of date, so nothing was done. Press the button again."
         with FORMS:
-            NOTICE[:] = filter(None, [said])
+            NOTICE[page] = said
         self.go(page)  # Reloading the next page can't repeat this.
 
     def log_message(self, *args):

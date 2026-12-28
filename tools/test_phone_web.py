@@ -221,6 +221,19 @@ class Outside(Folder, base.ToolkitTest):
         self.assertIn("slow one", answers[0])
         self.assertNotIn("busy", self.ask("/toolkit/health", SIGNED_IN)[1])  # The next one can read again.
 
+    def test_what_a_button_did_is_shown_only_on_its_own_page(self):
+        with mock.patch.object(photos, "current", photos.Job(False)):
+            self.press(self.token(lambda: "Backed up 7 readings."), [*SIGNED_IN, ("Origin", f"https://{HOST}")])
+            self.assertNotIn("Backed up 7", self.ask("/toolkit/photos", SIGNED_IN)[1])  # It reloads by itself.
+        self.assertIn("Backed up 7", self.ask("/toolkit/history", SIGNED_IN)[1])
+        self.assertNotIn("Backed up 7", self.ask("/toolkit/history", SIGNED_IN)[1])
+
+    def test_an_unexpected_error_shows_no_path(self):
+        with mock.patch.object(mac_dashboard, "page", side_effect=OSError(28, "No space", "/private/secret.db")):
+            body = self.ask("/", SIGNED_IN)[1]
+        self.assertIn("read the phone (OSError)", body)
+        self.assertNotIn("secret", body)
+
     def test_two_presses_at_once_count_once(self):
         pressed, both = [], threading.Barrier(2)
         token = self.token(lambda: (pressed.append(1), time.sleep(0.2))[1])
@@ -358,8 +371,9 @@ class Jobs(Folder):
         self.assertEqual("0a1b2c3d · 261227 2330 None", said.stdout.strip(), said.stderr)
 
     def test_the_page_is_not_installed_from_changed_files_or_over_another_program(self):
-        with mock.patch.object(web, "_git", lambda *a: " M tools/x.py"):
-            self.assertRaisesRegex(web.Problem, "clean copy", web.install_page)
+        for status in (" M tools/x.py", None):  # None: git couldn't say.
+            with mock.patch.object(web, "_git", lambda *a: status if a[0] == "status" else "0a1b2c3d · 261227 2330"):
+                self.assertRaisesRegex(web.Problem, "clean copy", web.install_page)
         with mock.patch.object(web, "_answers", lambda: True):
             self.assertRaisesRegex(web.Problem, "Another program", web.install_page)
         self.assertEqual(set(), self.running)
@@ -373,7 +387,36 @@ class Jobs(Folder):
         web.remove()
         self.assertEqual((set(), []), (self.running, os.listdir(os.path.join(self.folder, "agents"))))
         with mock.patch.object(history, "_launchctl", return_value=mock.Mock(returncode=0)):
-            self.assertRaisesRegex(web.Problem, "still running", web.remove)
+            self.assertRaisesRegex(web.Problem, "tunnel is still running.*page is still running", web.remove)
+
+    def test_a_tunnel_that_will_not_stop_still_lets_the_page_stop(self):
+        web.install_page()
+
+        def stuck(action, target, agent=None):
+            return mock.Mock(returncode=0) if target.endswith(web.TUNNEL) else self.launchctl(action, target, agent)
+        with mock.patch.object(history, "_launchctl", stuck):
+            self.assertRaisesRegex(web.Problem, "tunnel is still running", web.remove)
+        self.assertEqual((set(), []), (self.running, os.listdir(os.path.join(self.folder, "agents"))))
+
+    def test_settings_that_are_refused_leave_the_running_tunnel_alone(self):
+        self.save(GOOD)
+        self.save("{}", name="tunnel.json")
+        web.install_tunnel()
+        self.save({**GOOD, "host": "other.example.com"})
+        self.save("1", name="cloudflared.exit")
+        self.assertRaisesRegex(web.Problem, "did not accept", web.install_tunnel)
+        with mock.patch.object(web.subprocess, "run", side_effect=subprocess.TimeoutExpired("cloudflared", 30)):
+            self.assertRaisesRegex(web.Problem, "too long", web.install_tunnel)
+        with open(os.path.join(self.folder, "tunnel-config.json")) as f:
+            self.assertEqual(HOST, json.load(f)["ingress"][0]["hostname"])
+        self.assertFalse(os.path.exists(os.path.join(self.folder, "tunnel-config.json.new")))
+        self.assertEqual({web.TUNNEL}, self.running)
+
+    def test_a_git_that_fails_is_not_a_clean_copy(self):
+        self.held.close()  # The real _git, on a folder that isn't a project.
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(web, "TOOLS", folder):
+            self.assertIsNone(web._git("status", "--porcelain"))
+            self.assertEqual("version unknown", web.stamp())
 
     def test_messages_never_hold_a_private_value(self):
         self.save({**GOOD, "audience": "wrong"})

@@ -29,6 +29,26 @@ class BatteryStatsTest {
         assertEquals(1.0, s.hoursCharging, 1e-9)    // charging from minute 75 to 135
     }
 
+    @Test fun averageUnplugLeavesOutAChargeStillGoing() {
+        val done = listOf(r(0, 21), r(15, 20), r(30, 50, true), r(60, 80, true), r(75, 80), r(90, 31), r(105, 30))
+        assertEquals(80.0, BatteryStats.device(done, hourOf).averageUnplug!!, 1e-9)
+        val going = done + listOf(r(120, 38, true), r(135, 45, true))
+        assertEquals(2, BatteryStats.device(going, hourOf).charges.size)
+        assertEquals(80.0, BatteryStats.device(going, hourOf).averageUnplug!!, 1e-9)
+        assertNull(BatteryStats.device(listOf(r(0, 30), r(15, 38, true), r(30, 45, true)), hourOf).averageUnplug)
+    }
+
+    @Test fun aChargeHiddenInALongGapCountsInNeitherAverage() {
+        val s = BatteryStats.device(listOf(r(0, 61), r(15, 60), r(735, 90), r(750, 89)), hourOf)   // 12 hours unseen
+        assertEquals(1, s.charges.size)
+        assertNull(s.averagePlugIn)
+        assertNull(s.averageUnplug)
+        // The same jump between two neighboring checks is close enough to count.
+        val near = BatteryStats.device(listOf(r(0, 61), r(15, 60), r(45, 90), r(60, 89)), hourOf)
+        assertEquals(60.0, near.averagePlugIn!!, 1e-9)
+        assertEquals(90.0, near.averageUnplug!!, 1e-9)
+    }
+
     @Test fun gapsAreNotCountedAsTime() {
         val s = BatteryStats.device(listOf(r(0, 15), r(30, 12), r(600, 10)), hourOf)
         assertEquals(0.5, s.hoursBelow20, 1e-9)     // the 9.5-hour gap is skipped

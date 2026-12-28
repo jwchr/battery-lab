@@ -39,7 +39,8 @@ data class DeviceStats(
     val fullBatteriesUsed: Double get() = percentUsed / 100.0
     // The charge-habit values below are computed once when the stats are built (in the background for the Stats screen), not on each read.
     val averagePlugIn: Double? = charges.filter { it.plugInKnown }.map { it.fromPct }.takeIf { it.isNotEmpty() }?.average()
-    val averageUnplug: Double? = charges.map { it.toPct }.takeIf { it.isNotEmpty() }?.average()
+    /** A charge still going, or lost in a gap, has no known unplug level. */
+    val averageUnplug: Double? = charges.filter { it.ended }.map { it.toPct }.takeIf { it.isNotEmpty() }?.average()
     /** Watched, ended charges unplugged before 100%, as a share of all watched, ended charges; null with none. */
     val partialChargeShare: Double? = charges.filter { it.observed && it.ended }.takeIf { it.isNotEmpty() }
         ?.let { list -> list.count { it.toPct < 100 }.toDouble() / list.size }
@@ -164,7 +165,9 @@ object BatteryStats {
                     if (endKnown && cur.percent > (chargePeak?.percent ?: -1)) chargePeak = cur
                     closeCharge(ended = endKnown)
                 }
-                else if (cur.percent > prev.percent + 2) charges += ChargeSession(prev.timeMs, cur.timeMs, prev.percent, cur.percent, observed = false)
+                // Across a gap the phone could have drained before it was plugged in and after it was unplugged.
+                else if (cur.percent > prev.percent + 2) charges += ChargeSession(prev.timeMs, cur.timeMs, prev.percent, cur.percent,
+                    observed = false, plugInKnown = dt <= gaps.stepMs, ended = dt <= gaps.stepMs)
                 // Longest unbroken time on battery: ends at a charge, a jump up, or a gap.
                 val breaks = isCharging || cur.percent > prev.percent + 2 || dt > gaps.stretchMs
                 if (breaks) streakStart = null

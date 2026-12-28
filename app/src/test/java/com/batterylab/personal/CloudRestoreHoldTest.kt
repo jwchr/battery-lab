@@ -79,5 +79,6 @@ class CloudRestoreHoldTest {
     @Test fun theBackupKeepsOrReplacesAHeldCopyByLength() {
         assertEquals(Triple(100, true, "Cloud backup kept the restored copy (local history still shorter)"), backUp(100, 99))
         assertEquals(Triple(100, false, null), backUp(100, 100))
+        assertEquals(Triple(150, false, null), backUp(100, 150))   // 150 rows: the fresh copy really took its place
     }
 }

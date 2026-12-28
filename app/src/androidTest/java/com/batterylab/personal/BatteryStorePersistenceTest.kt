@@ -224,14 +224,17 @@ class BatteryStorePersistenceTest {
             store.forecasts().single().copy(id = 0))
 
         val tests = "kind,device,mode_or_source,timestamp_utc,percentage,end_timestamp_utc,end_percentage\n"
-        fun restored() = store.experiments().map { listOf(it.mode, it.startMs, it.startPct, it.endMs, it.endPct) }
+        // A list, not a set: a duplicate row must fail.
+        fun restored() = store.experiments().sortedBy { it.startMs }
+            .map { listOf(it.mode, it.startMs, it.startPct, it.endMs, it.endPct) }
         // One restored already finished; one restored running, then finished by a later backup.
         store.importCsv(StringReader(tests + "experiment,phone,baseline,${RangeExport.utc(100_000)},90,${RangeExport.utc(7_300_000)},70\n"))
-        assertEquals(listOf(listOf("baseline", 100_000L, 90, 7_300_000L, 70)), restored())
+        val finished = listOf("baseline", 100_000L, 90, 7_300_000L, 70)
+        assertEquals(listOf(finished), restored())
         store.importCsv(StringReader(tests + "experiment,phone,baseline,${RangeExport.utc(8_000_000)},60,,\n"))
+        assertEquals(listOf(finished, listOf("baseline", 8_000_000L, 60, null, null)), restored())
         store.importCsv(StringReader(tests + "experiment,phone,baseline,${RangeExport.utc(8_000_000)},60,${RangeExport.utc(15_200_000)},45\n"))
-        assertEquals(setOf(listOf("baseline", 100_000L, 90, 7_300_000L, 70), listOf("baseline", 8_000_000L, 60, 15_200_000L, 45)),
-            restored().toSet())
+        assertEquals(listOf(finished, listOf("baseline", 8_000_000L, 60, 15_200_000L, 45)), restored())
     }
 
     @Test fun cutOffReadingDoesNotBlockTheCompleteReadingOnRetry() {

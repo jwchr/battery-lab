@@ -292,7 +292,8 @@ def photos_done(job):
         parts.append(f"{count(job.already, 'file')} {'was' if job.already == 1 else 'were'} already on the Mac.")
     if job.failed:
         parts.append(f"{count(job.failed, 'file')} could not be copied."
-                     + ("" if job.message else " Press Copy photos again to try the rest."))
+                     + ("" if job.message else  # The same button, or a video that failed would be left out.
+                        f" Press {'Copy photos and videos' if job.videos else 'Copy photos'} again to try the rest."))
     if job.left_out:
         parts.append(f"{count(job.left_out, 'video')} left out.")
     if job.message:

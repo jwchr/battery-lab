@@ -401,9 +401,11 @@ class PhotoPage(PhotosTest, base.Page):
 
     def test_a_copy_that_left_files_behind_does_not_call_itself_finished(self):
         dashboard = sys.modules["mac_dashboard"]
-        job = mock.Mock(message=None, copied=3, already=0, failed=2, left_out=0)
+        job = mock.Mock(message=None, copied=3, already=0, failed=2, left_out=0, videos=False)
         self.assertEqual("The copy went through every file. Copied and checked 3 new files. 2 files could not be copied. "
                          "Press Copy photos again to try the rest.", dashboard.photos_done(job))
+        job.videos = True  # The retry has to include videos too, or a video that failed is never tried again.
+        self.assertTrue(dashboard.photos_done(job).endswith("Press Copy photos and videos again to try the rest."))
         job.failed = 0
         self.assertEqual("The copy is finished. Copied and checked 3 new files.", dashboard.photos_done(job))
         job.message, job.failed = "Stopped.", 1

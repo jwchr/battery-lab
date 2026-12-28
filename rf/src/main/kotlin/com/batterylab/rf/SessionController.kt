@@ -250,7 +250,10 @@ class SessionController(
 
     /** Lock held. The whole table: fresh counts and signals for the device list. */
     private fun rewriteEmitters(a: Active, t: EmitterTable) {
-        try { val (text, n) = t.snapshot(); a.writer.writeEmitters(text); a.emittersOnDisk = n } catch (_: Exception) { }
+        try {
+            val (text, n) = t.snapshot()
+            if (write(a) { a.writer.writeEmitters(text); true }) a.emittersOnDisk = n
+        } catch (_: Exception) { }
     }
 
     /** Adds a marker at the current time. Returns false outside a session. */
@@ -302,14 +305,16 @@ class SessionController(
                 val end = a.scheduler.bootNs()
                 val endWall = a.scheduler.wallMs()
                 actualS = ((end - a.startNs) / SECOND_NS).toInt()
+                // A stop that arrives before the one a failed write asked for still ends as interrupted.
+                val endReason = if (a.writeFailed) StopReason.INTERRUPTED else reason
                 var saved = try {
                     a.live.values.filter { !it.ended }.forEach {
                         it.status = Status.ENDED
                         a.writer.event(end, endWall, EventType.STATUS, it.id, Status.ENDED)
                     }
-                    a.writer.event(end, endWall, EventType.SESSION, value = "stop", text = reason)
+                    a.writer.event(end, endWall, EventType.SESSION, value = "stop", text = endReason)
                     a.emitters?.let { a.writer.writeEmitters(it.snapshot().first) }
-                    !a.writeFailed && reason != StopReason.INTERRUPTED
+                    endReason != StopReason.INTERRUPTED
                 } catch (_: Exception) { false }
                 // R12: addresses and the key leave memory with the session.
                 a.emitters?.clear()
@@ -317,9 +322,9 @@ class SessionController(
                 saved = try {
                     a.writer.finish(mapOf(Keys.END_BOOT_NS to end.toString(), Keys.END_WALL_MS to endWall.toString(),
                         Keys.STATE to if (saved) Keys.STATE_COMPLETE else Keys.STATE_INTERRUPTED,
-                        Keys.STOP_REASON to if (saved) reason else StopReason.INTERRUPTED)) && saved
+                        Keys.STOP_REASON to if (saved) endReason else StopReason.INTERRUPTED)) && saved
                 } catch (_: Exception) { false }
-                lastSnapshot = snapshotOf(a, end, running = false, stopReason = if (saved) reason else StopReason.INTERRUPTED)
+                lastSnapshot = snapshotOf(a, end, running = false, stopReason = if (saved) endReason else StopReason.INTERRUPTED)
             }
             // The new session was still empty when retention ran at start.
             try { store.enforceRetention(keep = setOf(a.id)) } catch (_: Exception) { }
@@ -387,7 +392,7 @@ class SessionController(
             val t = a.emitters
             if (t != null && obs.emitter > a.emittersOnDisk) try {
                 val (text, n) = t.linesAfter(a.emittersOnDisk)
-                a.writer.appendEmitters(text)
+                if (!write(a) { a.writer.appendEmitters(text); true }) return
                 a.emittersOnDisk = n
             } catch (_: Exception) { }
             val before = a.writer.totalBytes

@@ -228,12 +228,19 @@ class SessionControllerTest {
 
     @Test fun stoppingRightAfterAFailedWriteIsNotReportedAsComplete() {
         val (c, sch) = controller()
-        val r = c.start(simulated()) as StartResult.Started
-        sch.advanceSeconds(3.5)
-        // Larger than the 16 KB buffer, so the marker is written to a closed file at once.
-        breakFiles(c, "eventsOut")
-        assertFalse(c.marker("x".repeat(20_000)))
+        lateinit var held: StreamSink
+        val stream = object : Stream by MockBinaryStream(sch) {
+            override fun start(sink: StreamSink) { held = sink }
+        }
+        val r = c.start(StartRequest(Scope.MY_LINKS, Provenance.SIMULATED, 20, streams = { listOf(stream) })) as StartResult.Started
+        // Only the payload file fails, so every open file still closes cleanly at the stop.
+        assertTrue(File(c.store.dir(r.id), FileNames.bin("radar_points")).mkdir())
+        held.binary(sch.bootNs(), sch.wallMs(), byteArrayOf(1, 2, 3))
+        // The user's stop comes before the one the failed write asked for.
+        assertTrue(c.running)
         c.stop()
+        val events = SessionReader.events(c.store.dir(r.id))
+        assertEquals(StopReason.INTERRUPTED, FreeText.decode(events.cell(events.rows.last(), "text")!!))
         assertEndedInterrupted(c, sch, r.id)
     }
 

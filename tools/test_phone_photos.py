@@ -189,6 +189,23 @@ class Copying(PhotosTest):
         self.assertEqual((0, "A folder inside the photo folder is a git project, so the copy stopped."), (copied, message))
         self.assertEqual([], os.listdir(os.path.join(self.dest, "repo", "Camera")))
 
+    def test_a_git_name_on_the_phone_never_reaches_the_mac_so_later_copies_still_work(self):
+        self.add("DCIM/.git/a.jpg", b"x")
+        self.add("Pictures/.GIT", b"y")
+        copied, _, failed, *_ = self.copy()
+        self.assertEqual((3, 2), (copied, failed))
+        self.assertEqual({"DCIM/Camera/one.jpg", "DCIM/Camera/two.heic", "Pictures/Trip/three.png"}, set(self.files()))
+        self.add("DCIM/Camera/four.jpg", b"fourth")
+        self.assertEqual((1, 3, 2), self.copy()[:3])
+
+    def test_a_link_on_the_mac_that_leads_into_a_git_folder_is_not_followed(self):
+        os.makedirs(os.path.join(self.dest, "DCIM"))
+        os.symlink(os.path.join(self.dest, "DCIM", ".git"), os.path.join(self.dest, "DCIM", "link"))  # Leads nowhere yet.
+        self.add("DCIM/link/a.jpg", b"x")
+        copied, _, failed, *_ = self.copy()
+        self.assertEqual((3, 1), (copied, failed))
+        self.assertFalse(os.path.lexists(os.path.join(self.dest, "DCIM", ".git")))
+
     def test_a_file_that_grew_is_cut_off_at_the_size_that_was_planned(self):
         self.add("DCIM/Camera/one.jpg", b"x" * 5000)
         work = os.path.join(self.dest, "work")

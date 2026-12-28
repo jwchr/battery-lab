@@ -106,7 +106,12 @@ def _place(serial, item, checksum, dest, work):
     """Copies one file. False when the Mac already has it."""
     folder, name = os.path.split(os.path.join(dest, item.path))
     folder = os.path.realpath(folder)  # A link in the photo folder could lead somewhere else.
-    if {"", ".", ".."} & set(item.path.split("/")) or os.path.commonpath([folder, dest]) != dest:
+    parts = item.path.split("/")
+    # A file or folder named .git on the phone would make the photo folder look like a project, and stop every
+    # later copy. It is left on the phone and counted as not copied.
+    if {"", ".", ".."} & set(parts) or ".git" in map(str.lower, parts) or os.path.commonpath([folder, dest]) != dest:
+        raise OSError("outside the photo folder")
+    if ".git" in os.path.relpath(folder, dest).lower().split(os.sep):  # A link on the Mac that leads into one.
         raise OSError("outside the photo folder")
     inside = folder
     while inside != dest:

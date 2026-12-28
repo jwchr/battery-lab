@@ -9,6 +9,7 @@ import json
 import os
 import plistlib
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -79,6 +80,33 @@ class Outside(Folder, base.ToolkitTest):
         link.endheaders(body or None)
         answer = link.getresponse()
         return answer, answer.read().decode()
+
+    def test_a_broken_header_line_cannot_hide_the_headers_after_it(self):
+        for lines in (f"Host: {self.local}\r\nbroken line\r\nCf-Ray: 1", f"Host: {self.local}\r\nbroken line",
+                      f"Host: {self.local}\r\nX: a\r\r\nCf-Ray: 1"):  # The last: a line ended by a bare return.
+            with self.subTest(lines), socket.create_connection(("127.0.0.1", self.port), timeout=30) as link:
+                link.sendall(f"GET /toolkit/health HTTP/1.1\r\n{lines}\r\nConnection: close\r\n\r\n".encode())
+                self.assertEqual(b"HTTP/1.0 403", link.makefile("rb").readline()[:12])
+        self.assertEqual("", self.phone.log())
+
+    def test_answers_name_no_python_version_and_tell_the_browser_not_to_guess(self):
+        outside, _ = self.ask("/toolkit", SIGNED_IN)
+        local, _ = self.ask("/toolkit", [("Host", self.local)])
+        refused, _ = self.ask("/toolkit", [("Host", "evil.example")])
+        self.assertEqual((200, 200, 403), (outside.status, local.status, refused.status))
+        for answer in (outside, local, refused):
+            self.assertEqual("toolkit", answer.headers["Server"].strip())
+        # Every kind of answer carries them: a page, plain text, a refusal and a page that isn't there.
+        version, _ = self.ask("/version", SIGNED_IN)
+        denied, _ = self.ask("/toolkit", SIGNED_IN[:1])
+        missing, _ = self.ask("/toolkit/none", SIGNED_IN)
+        self.assertEqual((200, 403, 404), (version.status, denied.status, missing.status))
+        for answer in (outside, local, refused, version, denied, missing):
+            self.assertEqual("nosniff", answer.headers["X-Content-Type-Options"])
+        for answer in (outside, version, denied, missing):
+            self.assertEqual("max-age=31536000", answer.headers["Strict-Transport-Security"])
+        for answer in (local, refused):
+            self.assertIsNone(answer.headers["Strict-Transport-Security"])
 
     def assertRefused(self, path, headers, **more):
         self.assertEqual(403, self.ask(path, headers, **more)[0].status)

@@ -152,9 +152,9 @@ color:#1e3550;background:#fbf8f2}h1{font-size:26px}h2{font-size:16px;margin-top:
 table{border-collapse:collapse;width:100%;font-size:12.5px}td,th{border-bottom:1px solid #eae4da;padding:4px 6px;text-align:left}
 .quiet{color:#7c8592}.spark{width:100%;height:90px;background:#fff;border:1px solid #ece5d8;border-radius:8px}
 pre{background:#fff;border:1px solid #ece5d8;border-radius:8px;padding:10px;white-space:pre-wrap}
-.btn{display:inline-block;padding:6px 12px;border-radius:14px;background:#24456b;color:#fff;text-decoration:none}
+.btn{display:inline-flex;align-items:center;min-height:44px;padding:6px 16px;border-radius:14px;background:#24456b;color:#fff;text-decoration:none}
 *{box-sizing:border-box}header{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:baseline;justify-content:space-between}
-header h1{margin:0}nav{display:flex;gap:8px;margin:12px 0 20px}nav a{padding:8px 14px;border-radius:14px;color:#24456b;
+header h1{margin:0}header .quiet{margin-left:auto}nav{display:flex;gap:8px;margin:12px 0 20px}nav a{display:inline-flex;align-items:center;min-height:44px;padding:8px 14px;border-radius:14px;color:#24456b;
 text-decoration:none;border:1px solid #cdd6e0}nav a[aria-current]{background:#24456b;color:#fff;border-color:#24456b}
 .tools{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:12px;padding:0;list-style:none}
 .tools a{display:block;height:100%;padding:14px 16px;background:#fff;border:1px solid #ece5d8;border-radius:12px;
@@ -211,6 +211,8 @@ TOKENS = collections.OrderedDict()  # {token: (page, what it does)}, one per for
 NOTICE = {}  # {page: what the last button press on it did}, shown once.
 FORMS = threading.Lock()  # For the two above.
 READING = threading.Lock()  # Held by the one page that is reading the phone.
+WORKING = set()  # Tokens of the presses still being carried out. Guarded by FORMS.
+FINISHED = collections.OrderedDict()  # The last few tokens whose press was carried out. Guarded by FORMS.
 
 
 def button(path, label, action):
@@ -259,10 +261,14 @@ def history_page():
 
 
 def history_press():
+    if photo_copy_running():
+        return COPYING.format("no backup was made")
     try:
         folder, facts, good = history.backup()
         return (f"Backed up {facts['readings']:,} readings." if good else
                 "Copied, but it holds fewer readings than the last good backup. Both are kept. Check the app's history.")
+    except history.Later as e:  # A photo copy that started a moment ago is the likeliest holder of the phone.
+        return COPYING.format("no backup was made") if photo_copy_running() else str(e)
     except phone.PhoneError as e:
         return str(e)
     except (OSError, subprocess.SubprocessError) as e:  # a full disk, for example; the text could hold a path
@@ -334,7 +340,7 @@ def photos_stop():
     return "Stopping after this file."
 
 
-MODES = {"allow": "Can run", "default": "Can run", "ignore": "Stopped", "deny": "Stopped"}
+MODES = {"allow": "Can run", "ignore": "Stopped", "deny": "Stopped"}
 
 
 def pace(value):
@@ -409,9 +415,20 @@ def confirm_page(kind, choice):
             + button(f"/toolkit/{kind}/{choice}", label, lambda: change_press(change)))
 
 
+COPYING = "The photo copy is using the phone, so {}. Stop the copy on the Photos page, or wait for it to finish."
+
+
+def photo_copy_running():
+    return bool(photos.current and photos.current.running)
+
+
 def change_press(change):
+    if photo_copy_running():
+        return COPYING.format("nothing was changed")
     try:
         return changes.run(change)
+    except history.Later as e:  # A photo copy that started a moment ago is the likeliest holder of the phone.
+        return COPYING.format("nothing was changed") if photo_copy_running() else str(e)
     except phone.PhoneError as e:
         return str(e)
     except readers.Unreadable:
@@ -492,6 +509,7 @@ class Server(http.server.ThreadingHTTPServer):
 
 class Handler(http.server.BaseHTTPRequestHandler):
     timeout = 30  # For a connection that goes quiet.
+    server_version, sys_version = "toolkit", ""  # Not the Python version, on any answer.
 
     def one(self, name):
         """A header that was sent exactly once, or None."""
@@ -502,6 +520,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """(where the request came in, what it may open): "page" for anything, "menu" for the menu only, None for
         nothing. The host name is checked first, so a web page can't reach the dashboard through DNS rebinding (a
         hostile name re-pointed at 127.0.0.1)."""
+        # A broken line, or a line ended by a bare return, hides every header after it from the checks below.
+        if self.headers.defects or self.headers.get_payload():
+            return None, None
         host = (self.one("Host") or "").lower()
         if host in ALLOWED_HOSTS:
             # Cloudflare's own headers mean it came through the tunnel, whatever name it carries.
@@ -520,6 +541,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 and self.one("Sec-Fetch-Dest") == "document"):
             return f"https://{host}", "menu"
         return None, None
+
+    def end_headers(self):
+        """Every answer, refusals and redirects too, tells the browser not to guess a file type; over the outside
+        name it also says to come back by https only."""
+        self.send_header("X-Content-Type-Options", "nosniff")
+        headers = getattr(self, "headers", None)  # Missing when the first line of the request was unreadable.
+        if OUTSIDE is not None and headers is not None and (self.one("Host") or "").lower() == OUTSIDE.host:
+            self.send_header("Strict-Transport-Security", "max-age=31536000")
+        super().end_headers()
 
     def go(self, page):
         self.send_response(303)
@@ -558,7 +588,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.go("/toolkit")
             return
         # Asked once, so a page that says "Copying" always looks again by itself.
-        copying = bool(self.path == "/toolkit/photos" and photos.current and photos.current.running)
+        copying = self.path == "/toolkit/photos" and photo_copy_running()
         with phone.within(PAGE_LIMIT):
             body = shell(title, content(self.path, title, copying), title != "Battery Lab").encode()
         self.send_response(200)
@@ -588,15 +618,34 @@ class Handler(http.server.BaseHTTPRequestHandler):
             path, action = TOKENS.get(token, (self.path, None))
             if page in PRESSED and path == self.path:
                 TOKENS.pop(token, None)
+                if action:
+                    WORKING.add(token)
+                elif token in WORKING:
+                    # A second tap on a button that is still at work. "Nothing was done" would be false.
+                    NOTICE[page] = "Still working on it. Open this page again in a moment to see the result."
+                    page, again = None, page
+                elif token in FINISHED and page in NOTICE:
+                    # A second tap that arrived just after the first finished. The real result is still waiting to be
+                    # shown, and "nothing was done" must not replace it.
+                    page, again = None, page
             else:
-                page = None
+                page, again = None, None
         if page is None:
-            self.send_error(404)
+            self.go(again) if again else self.send_error(404)
             return
-        with phone.within(PAGE_LIMIT):
-            said = action() if action else "That page was out of date, so nothing was done. Press the button again."
-        with FORMS:
-            NOTICE[page] = said
+        said = None
+        try:
+            with phone.within(PAGE_LIMIT):
+                said = action() if action else "That page was out of date, so nothing was done. Press the button again."
+        finally:
+            with FORMS:  # One step, so a second tap never lands between "not working" and the result.
+                WORKING.discard(token)
+                if action:
+                    FINISHED[token] = None
+                    while len(FINISHED) > 20:
+                        FINISHED.popitem(last=False)
+                if said is not None:
+                    NOTICE[page] = said
         self.go(page)  # Reloading the next page can't repeat this.
 
     def log_message(self, *args):

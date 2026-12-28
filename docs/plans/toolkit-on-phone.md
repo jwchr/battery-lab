@@ -92,15 +92,17 @@ repo is public. Tests use `toolkit.example.com` and `john@example.com`.
 1. Code merged, tests passing, both reviewers done.
 2. Jeff's OK for the address and the sign-in rule.
 3. Create the Access application and its rule **before** any DNS record, as Cloudflare advises.
-4. Create the tunnel, write its config with lock 2, run `cloudflared tunnel ingress validate`.
+4. Create the tunnel and write `web.json`, the one settings file for the page and the tunnel. The
+   installer writes the tunnel's config with lock 2 from it and runs `cloudflared tunnel ingress validate`.
 5. Point the tunnel at a stand-in page that only says "hello" and counts requests. Start the tunnel job
-   and add the DNS record. Then check from outside:
+   and add the DNS record. cloudflared reads its config only when it starts, so every change below is made
+   with `web.py install tunnel`, which writes the config and restarts the job. Then check from outside:
    - signed out, or with a made-up token: refused, count stays 0
    - **lock 2 by itself:** with a wrong audience tag in the config, a real signed-in session is refused
      by cloudflared and the count stays 0. Cloudflare's own check passes that session, so only this
      shows that lock 2 works.
    - with the right tag, the same session gets through
-6. Write the page's settings file, install and start the page job, point the tunnel at the page. Check:
+6. Install and start the page job, in place of the stand-in on the same port. Check:
    - signed out: every path shows the sign-in, no page content
    - another email in the settings file: refused by the page
    - Jeff signs in on his phone and opens a read-only tool

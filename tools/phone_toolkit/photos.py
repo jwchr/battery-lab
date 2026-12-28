@@ -111,6 +111,8 @@ def _place(serial, item, checksum, dest, work):
     # later copy. It is left on the phone and counted as not copied.
     if {"", ".", ".."} & set(parts) or ".git" in map(str.lower, parts) or os.path.commonpath([folder, dest]) != dest:
         raise OSError("outside the photo folder")
+    if ".git" in os.path.relpath(folder, dest).lower().split(os.sep):  # A link on the Mac that leads into one.
+        raise OSError("outside the photo folder")
     inside = folder
     while inside != dest:
         if os.path.exists(os.path.join(inside, ".git")):

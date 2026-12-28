@@ -211,7 +211,8 @@ TOKENS = collections.OrderedDict()  # {token: (page, what it does)}, one per for
 NOTICE = {}  # {page: what the last button press on it did}, shown once.
 FORMS = threading.Lock()  # For the two above.
 READING = threading.Lock()  # Held by the one page that is reading the phone.
-WORKING = set()  # Pages whose button is still being carried out. Guarded by FORMS.
+WORKING = set()  # Tokens of the presses still being carried out. Guarded by FORMS.
+FINISHED = collections.OrderedDict()  # The last few tokens whose press was carried out. Guarded by FORMS.
 
 
 def button(path, label, action):
@@ -266,6 +267,8 @@ def history_press():
         folder, facts, good = history.backup()
         return (f"Backed up {facts['readings']:,} readings." if good else
                 "Copied, but it holds fewer readings than the last good backup. Both are kept. Check the app's history.")
+    except history.Later as e:  # A photo copy that started a moment ago is the likeliest holder of the phone.
+        return COPYING.format("no backup was made") if photo_copy_running() else str(e)
     except phone.PhoneError as e:
         return str(e)
     except (OSError, subprocess.SubprocessError) as e:  # a full disk, for example; the text could hold a path
@@ -424,6 +427,8 @@ def change_press(change):
         return COPYING.format("nothing was changed")
     try:
         return changes.run(change)
+    except history.Later as e:  # A photo copy that started a moment ago is the likeliest holder of the phone.
+        return COPYING.format("nothing was changed") if photo_copy_running() else str(e)
     except phone.PhoneError as e:
         return str(e)
     except readers.Unreadable:
@@ -515,7 +520,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """(where the request came in, what it may open): "page" for anything, "menu" for the menu only, None for
         nothing. The host name is checked first, so a web page can't reach the dashboard through DNS rebinding (a
         hostile name re-pointed at 127.0.0.1)."""
-        if self.headers.defects:  # A broken line hides every header after it from the checks below.
+        # A broken line, or a line ended by a bare return, hides every header after it from the checks below.
+        if self.headers.defects or self.headers.get_payload():
             return None, None
         host = (self.one("Host") or "").lower()
         if host in ALLOWED_HOSTS:
@@ -535,6 +541,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 and self.one("Sec-Fetch-Dest") == "document"):
             return f"https://{host}", "menu"
         return None, None
+
+    def end_headers(self):
+        """Every answer, refusals and redirects too, tells the browser not to guess a file type; over the outside
+        name it also says to come back by https only."""
+        self.send_header("X-Content-Type-Options", "nosniff")
+        headers = getattr(self, "headers", None)  # Missing when the first line of the request was unreadable.
+        if OUTSIDE is not None and headers is not None and (self.one("Host") or "").lower() == OUTSIDE.host:
+            self.send_header("Strict-Transport-Security", "max-age=31536000")
+        super().end_headers()
 
     def go(self, page):
         self.send_response(303)
@@ -573,7 +588,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.go("/toolkit")
             return
         # Asked once, so a page that says "Copying" always looks again by itself.
-        copying = bool(self.path == "/toolkit/photos" and photos.current and photos.current.running)
+        copying = self.path == "/toolkit/photos" and photo_copy_running()
         with phone.within(PAGE_LIMIT):
             body = shell(title, content(self.path, title, copying), title != "Battery Lab").encode()
         self.send_response(200)
@@ -583,9 +598,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
                          "connect-src 'self'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
         # Not "no-referrer": with that, browsers send "Origin: null" with a form, and do_POST needs the real one.
         self.send_header("Referrer-Policy", "same-origin")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        if OUTSIDE is not None and (self.one("Host") or "").lower() == OUTSIDE.host:
-            self.send_header("Strict-Transport-Security", "max-age=31536000")
         if copying:
             self.send_header("Refresh", "3")
         self.end_headers()
@@ -607,25 +619,33 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if page in PRESSED and path == self.path:
                 TOKENS.pop(token, None)
                 if action:
-                    WORKING.add(page)
-                elif page in WORKING:
+                    WORKING.add(token)
+                elif token in WORKING:
                     # A second tap on a button that is still at work. "Nothing was done" would be false.
                     NOTICE[page] = "Still working on it. Open this page again in a moment to see the result."
+                    page, again = None, page
+                elif token in FINISHED and page in NOTICE:
+                    # A second tap that arrived just after the first finished. The real result is still waiting to be
+                    # shown, and "nothing was done" must not replace it.
                     page, again = None, page
             else:
                 page, again = None, None
         if page is None:
             self.go(again) if again else self.send_error(404)
             return
+        said = None
         try:
             with phone.within(PAGE_LIMIT):
                 said = action() if action else "That page was out of date, so nothing was done. Press the button again."
         finally:
-            with FORMS:
+            with FORMS:  # One step, so a second tap never lands between "not working" and the result.
+                WORKING.discard(token)
                 if action:
-                    WORKING.discard(page)
-        with FORMS:
-            NOTICE[page] = said
+                    FINISHED[token] = None
+                    while len(FINISHED) > 20:
+                        FINISHED.popitem(last=False)
+                if said is not None:
+                    NOTICE[page] = said
         self.go(page)  # Reloading the next page can't repeat this.
 
     def log_message(self, *args):

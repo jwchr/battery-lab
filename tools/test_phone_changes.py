@@ -1,6 +1,7 @@
 """Tests for the two tools that change the phone. A made-up phone keeps made-up settings; no real one is touched.
 python3 -m unittest tools/test_phone_changes.py"""
 import html
+import io
 import json
 import os
 import re
@@ -152,6 +153,10 @@ class Background(ChangesTest):
         os.makedirs(self.support)
         self.phone.write("support/changes.json", json.dumps([{
             "id": 1, "kind": "background", "state": "done", "time": "2026-12-01 10:00:00", "before": {MAPS: "default"}}]))
+        # An older version wrote "default" for an app with nothing set. It is read as "allow", never sent as it is.
+        self.assertEqual({MAPS: "allow"}, changes.saved()[0]["before"])
+        self.phone.write("support/changes.json", json.dumps([{
+            "id": 1, "kind": "background", "state": "done", "time": "2026-12-01 10:00:00", "before": {MAPS: "foreground"}}]))
         self.refused("can't be read", changes.undo, "background", 1)
 
     def test_the_old_value_is_saved_before_the_phone_is_touched(self):
@@ -339,6 +344,9 @@ class Pages(ChangesTest, base.Page):
         self.press(link, token)
         self.assertIn("That page was out of date", self.get("/toolkit/background")[1])  # A token works once.
         self.assertEqual(1, len(self.made()))
+        self.press(link, "made-up")
+        self.assertIn("That page was out of date", self.get("/toolkit/background")[1])
+        self.assertEqual(1, len(self.made()))
         undo = re.search(r"href='(/toolkit/background/undo-\d+)'", body)[1]
         body = self.get(undo)[1]
         self.assertEqual({CHAT: "ignore"}, self.state())
@@ -376,6 +384,39 @@ class Pages(ChangesTest, base.Page):
             first.join(20)
         self.assertIn("Done. The phone shows the new setting.", self.get("/toolkit/background")[1])
         self.assertEqual(1, len(self.made()))
+        self.assertEqual(set(), mac_dashboard.WORKING)
+
+    def test_a_second_tap_just_after_the_first_finished_leaves_the_real_result_on_the_page(self):
+        link = f"/toolkit/background/{CHAT}"
+        token = self.token(self.get(link)[1])
+        self.press(link, token)
+        answer = self.press(link, token)
+        self.assertEqual((303, "/toolkit/background"), (answer.status, answer.headers["Location"]))
+        body = self.get("/toolkit/background")[1]
+        self.assertIn("Done. The phone shows the new setting.", body)
+        self.assertNotIn("out of date", body)
+        self.assertEqual(1, len(self.made()))
+
+    def test_a_press_that_breaks_is_not_left_marked_as_working(self):
+        dashboard = sys.modules["mac_dashboard"]
+        link = f"/toolkit/background/{CHAT}"
+        self.get(link)
+        with dashboard.FORMS:
+            dashboard.TOKENS["broken"] = (link, mock.Mock(side_effect=RuntimeError))
+        with mock.patch.object(dashboard.sys, "stderr", io.StringIO()), self.assertRaises(OSError):
+            self.press(link, "broken")
+        self.assertEqual(set(), dashboard.WORKING)
+        self.assertNotIn("Still working", self.get("/toolkit/background")[1])
+
+    def test_a_photo_copy_that_starts_in_between_is_still_named_as_the_reason(self):
+        dashboard = sys.modules["mac_dashboard"]
+        busy = history.Later("Another chat is using the phone. The backup will wait.")
+        with mock.patch.object(dashboard, "photo_copy_running", side_effect=[False, True, False, True]), \
+                mock.patch.object(changes, "run", side_effect=busy), mock.patch.object(history, "backup", side_effect=busy):
+            self.assertIn("photo copy is using the phone, so nothing was changed", dashboard.change_press(None))
+            self.assertIn("photo copy is using the phone, so no backup was made", dashboard.history_press())
+        with mock.patch.object(changes, "run", side_effect=busy):
+            self.assertEqual(str(busy), dashboard.change_press(None))
 
     def test_a_running_photo_copy_is_named_as_the_reason(self):
         dashboard = sys.modules["mac_dashboard"]

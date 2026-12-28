@@ -84,6 +84,9 @@ def saved(kind=None):
             raise ValueError
         for entry in entries:
             for name, old in entry["before"].items():
+                if entry["kind"] == "background" and old == "default":
+                    # Written by an older version for an app with nothing set, which is "allow": see apps().
+                    entry["before"][name] = old = "allow"
                 phone.change_command(entry["kind"], name, old)  # Refuses what this tool could never put back.
     except FileNotFoundError:
         return []

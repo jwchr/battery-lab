@@ -28,6 +28,7 @@ def _port(setting):
 
 
 PORT = _port(os.environ.get("ADB_SERVER_SOCKET"))
+KNOWN = os.path.expanduser("~/Library/Application Support/Battery Lab/phone-id")  # Private: the phone's serial.
 BAD_PORT = "ADB_SERVER_SOCKET must name a port on this Mac, like tcp:127.0.0.1:5040."
 
 PERMISSIONS = ("FINE_LOCATION", "COARSE_LOCATION", "RECORD_AUDIO", "CAMERA")
@@ -88,6 +89,10 @@ IDENTIFY = ("echo hw=$(getprop ro.serialno); echo qemu=$(getprop ro.boot.qemu);"
 
 class PhoneError(Exception):
     """A message that is safe to show on the page."""
+
+
+class Unreachable(PhoneError):
+    """No phone answered."""
 
 
 SLOW = "The phone took too long to answer. Try again."
@@ -172,9 +177,49 @@ def _keep_server():
                          "Ask the Battery Lab chat to restart it.")
 
 
+def _remember(hardware):
+    """Saves which phone holds the history, so _reconnect can tell it from other devices."""
+    with contextlib.suppress(OSError):  # Only the reconnect needs it.
+        if _remembered() != hardware:
+            os.makedirs(os.path.dirname(KNOWN), mode=0o700, exist_ok=True)
+            with open(os.open(KNOWN, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+                f.write(hardware)
+
+
+def _remembered():
+    with contextlib.suppress(OSError, UnicodeDecodeError), open(KNOWN) as f:
+        return f.read()
+    return ""
+
+
+def _reconnect():
+    """Connects to the remembered phone if it is on the Wi-Fi with Wireless debugging on. adb does that by itself
+    only for a device in its own list of paired ones, and the phone can be missing there. True if it connected."""
+    hardware = _remembered()
+    if not re.fullmatch(r"[A-Za-z0-9]{4,64}", hardware):
+        return False
+    seen = _adb("mdns", "services", timeout=20).stdout.decode("utf-8", "replace")
+    # Wireless debugging announces itself as adb-<serial>-<six letters or digits>.
+    for address in re.findall(rf"^adb-{hardware}-\w+\s+_adb-tls-connect\._tcp\.?\s+(\d+(?:\.\d+){{3}}:\d+)\s*$",
+                              seen, re.A | re.M):
+        # adb exits with 0 even when it could not connect.
+        if _adb("connect", address, timeout=20).stdout.startswith((b"connected to", b"already connected to")):
+            return True
+    return False
+
+
 def find():
     """The serial of the one phone that holds the battery history. Never an emulator or the Watch."""
     _keep_server()
+    try:
+        return _find()
+    except Unreachable:
+        if not _reconnect():
+            raise
+    return _find()
+
+
+def _find():
     listed = _adb("devices", timeout=20)
     if listed.returncode != 0:
         raise PhoneError("The adb helper on this Mac did not answer.")
@@ -197,14 +242,16 @@ def find():
             # USB and Wi-Fi can list the same phone twice.
             phones.setdefault(values.get("hw") or serial, serial)
     if len(phones) == 1:
-        return next(iter(phones.values()))
+        (hardware, serial), = phones.items()
+        _remember(hardware)
+        return serial
     if phones:
         raise PhoneError("More than one phone with Battery Lab is connected. Disconnect one and try again.")
     if slow:
-        raise PhoneError(SLOW)
+        raise Unreachable(SLOW)
     if any(line[1] == "unauthorized" for line in lines):
         raise PhoneError("The phone is asking whether to trust this Mac. Unlock it and allow debugging.")
-    raise PhoneError("Can't reach the phone. Check that it is on the home Wi-Fi with Wireless debugging on.")
+    raise Unreachable("Can't reach the phone. Check that it is on the home Wi-Fi with Wireless debugging on.")
 
 
 def read(serial, name):

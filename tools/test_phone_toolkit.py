@@ -173,6 +173,7 @@ if [ "$1" = version ]; then echo "Android Debug Bridge version 1.0.41"; exit 0; 
 if [ "$1" = devices ]; then printf 'List of devices attached\n'; cat "$FAKE/devices"; exit 0; fi
 if [ "$1 $2" = "mdns services" ]; then printf 'List of discovered mdns services\n'; cat "$FAKE/seen"; exit 0; fi
 if [ "$1" = connect ]; then
+  [ ! -e "$FAKE/$2.alias" ] || set -- connect "$(cat "$FAKE/$2.alias")"
   if grep -q "^$2	" "$FAKE/devices"; then echo "already connected to $2"; exit 0; fi
   [ -e "$FAKE/$2.hw" ] || { echo "failed to connect to $2"; exit 0; }
   printf '%s\tdevice\n' "$2" >> "$FAKE/devices"; echo "connected to $2"; exit 0
@@ -352,6 +353,14 @@ class Finding(ToolkitTest):
                   "adb-PHONE1-abc123")
         self.assertEqual("adb-PHONE1-abc123" + self.WIFI, phone.find())
         self.assertEqual(["adb-PHONE1-abc123" + self.WIFI], self.tried())
+
+    def test_a_name_that_adb_lists_with_a_last_dot_is_found(self):
+        name = "adb-PHONE1-abc123" + self.WIFI
+        self.phone.connect(name + ".", "PHONE1")
+        phone.find()
+        self.phone.write(f"{name}.alias", name + ".")
+        self.drop("adb-PHONE1-abc123\t_adb-tls-connect._tcp.")
+        self.assertEqual(name + ".", phone.find())
 
     def test_a_stuck_old_connection_is_not_asked_twice_when_the_phone_is_back(self):
         old, new = "adb-PHONE1-old111" + self.WIFI, "adb-PHONE1-new222" + self.WIFI

@@ -211,8 +211,9 @@ def _reconnect():
         for name in list(dict.fromkeys(map(".".join, names)))[:3]:
             with contextlib.suppress(PhoneError):
                 # adb exits with 0 even when it could not connect. "already connected" was tried by the caller.
-                if _adb("connect", name, timeout=10).stdout.startswith(b"connected to"):
-                    return name
+                answer = _adb("connect", name, timeout=10).stdout.decode("utf-8", "replace").strip()
+                if answer.startswith("connected to "):
+                    return answer.removeprefix("connected to ")  # The name adb lists it by, perhaps with a last dot.
     return None
 
 

@@ -10,6 +10,7 @@ import re
 import shutil
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 
@@ -29,6 +30,7 @@ def _port(setting):
 
 PORT = _port(os.environ.get("ADB_SERVER_SOCKET"))
 KNOWN = os.path.expanduser("~/Library/Application Support/Battery Lab/phone-id")  # Private: the phone's serial.
+SERIAL = re.compile(r"[A-Za-z0-9]{4,64}")
 BAD_PORT = "ADB_SERVER_SOCKET must name a port on this Mac, like tcp:127.0.0.1:5040."
 
 PERMISSIONS = ("FINE_LOCATION", "COARSE_LOCATION", "RECORD_AUDIO", "CAMERA")
@@ -179,11 +181,14 @@ def _keep_server():
 
 def _remember(hardware):
     """Saves which phone holds the history, so _reconnect can tell it from other devices."""
+    if not SERIAL.fullmatch(hardware) or hardware == _remembered():
+        return
     with contextlib.suppress(OSError):  # Only the reconnect needs it.
-        if _remembered() != hardware:
-            os.makedirs(os.path.dirname(KNOWN), mode=0o700, exist_ok=True)
-            with open(os.open(KNOWN, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-                f.write(hardware)
+        folder = os.path.dirname(KNOWN)
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        with tempfile.NamedTemporaryFile("w", dir=folder, delete=False) as f:  # Readable by this Mac user only.
+            f.write(hardware)
+        os.replace(f.name, KNOWN)
 
 
 def _remembered():
@@ -193,19 +198,22 @@ def _remembered():
 
 
 def _reconnect():
-    """Connects to the remembered phone if it is on the Wi-Fi with Wireless debugging on. adb does that by itself
-    only for a device in its own list of paired ones, and the phone can be missing there. True if it connected."""
+    """Connects to the remembered phone if it is on the Wi-Fi with Wireless debugging on. Returns its name in adb's
+    list, or None. adb does this by itself, in the same way and by the same announced name, but only for a device in
+    its own list of paired ones, and the phone can be missing there."""
     hardware = _remembered()
-    if not re.fullmatch(r"[A-Za-z0-9]{4,64}", hardware):
-        return False
-    seen = _adb("mdns", "services", timeout=20).stdout.decode("utf-8", "replace")
-    # Wireless debugging announces itself as adb-<serial>-<six letters or digits>.
-    for address in re.findall(rf"^adb-{hardware}-\w+\s+_adb-tls-connect\._tcp\.?\s+(\d+(?:\.\d+){{3}}:\d+)\s*$",
-                              seen, re.A | re.M):
-        # adb exits with 0 even when it could not connect.
-        if _adb("connect", address, timeout=20).stdout.startswith((b"connected to", b"already connected to")):
-            return True
-    return False
+    if not SERIAL.fullmatch(hardware):
+        return None
+    with contextlib.suppress(PhoneError):  # The caller knows better what to say.
+        seen = _adb("mdns", "services", timeout=10).stdout.decode("utf-8", "replace")
+        # Wireless debugging announces itself as adb-<serial>-<six letters or digits>.
+        names = re.findall(rf"^(adb-{hardware}-\w+)\s+(_adb-tls-connect\._tcp)\.?\s", seen, re.A | re.M)
+        for name in list(dict.fromkeys(map(".".join, names)))[:3]:
+            with contextlib.suppress(PhoneError):
+                # adb exits with 0 even when it could not connect. "already connected" was tried by the caller.
+                if _adb("connect", name, timeout=10).stdout.startswith(b"connected to"):
+                    return name
+    return None
 
 
 def find():
@@ -214,16 +222,25 @@ def find():
     try:
         return _find()
     except Unreachable:
-        if not _reconnect():
+        name = _reconnect()
+        if name is None:
             raise
-    return _find()
+    try:
+        return _find(name)
+    except Unreachable:  # Not the phone after all.
+        with contextlib.suppress(PhoneError):
+            _adb("disconnect", name, timeout=10)
+        raise
 
 
-def _find():
+def _find(only=None):
+    """Looks at every connected device, or at one."""
     listed = _adb("devices", timeout=20)
     if listed.returncode != 0:
         raise PhoneError("The adb helper on this Mac did not answer.")
     lines = [line.split("\t") for line in listed.stdout.decode("utf-8", "replace").splitlines()[1:] if "\t" in line]
+    if only:  # The others were just asked, and one that is stuck would use up the time again.
+        lines = [line for line in lines if line[0] == only]
     phones, slow = {}, False
     for serial, state in (line[:2] for line in lines):
         if state != "device":

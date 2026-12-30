@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -170,6 +171,16 @@ FAKE_ADB = r"""#!/bin/sh
 echo "$*" >> "$FAKE/log"
 if [ "$1" = version ]; then echo "Android Debug Bridge version 1.0.41"; exit 0; fi
 if [ "$1" = devices ]; then printf 'List of devices attached\n'; cat "$FAKE/devices"; exit 0; fi
+if [ "$1 $2" = "mdns services" ]; then printf 'List of discovered mdns services\n'; cat "$FAKE/seen"; exit 0; fi
+if [ "$1" = connect ]; then
+  [ ! -e "$FAKE/$2.alias" ] || set -- connect "$(cat "$FAKE/$2.alias")"
+  if grep -q "^$2	" "$FAKE/devices"; then echo "already connected to $2"; exit 0; fi
+  [ -e "$FAKE/$2.hw" ] || { echo "failed to connect to $2"; exit 0; }
+  printf '%s\tdevice\n' "$2" >> "$FAKE/devices"; echo "connected to $2"; exit 0
+fi
+if [ "$1" = disconnect ]; then
+  grep -v "^$2	" "$FAKE/devices" > "$FAKE/left"; mv "$FAKE/left" "$FAKE/devices"; exit 0
+fi
 [ "$1" = -s ] && [ "$3" = shell ] && [ $# = 4 ] || exit 9
 grep -qxF -- "$4" "$FAKE/allowed" || exit 9
 export SERIAL="$2"
@@ -201,6 +212,7 @@ class FakePhone:
             os.mkdir(os.path.join(folder, sub))
         self.write("log", "")
         self.write("devices", "")
+        self.write("seen", "")
         self.write("allowed", "\n".join([phone.IDENTIFY, *phone.READS.values()]) + "\n")
         self.adb = self.write("adb", FAKE_ADB, 0o755)
         for program in ("dumpsys", "getprop", "cmd", "pm", "settings", "run-as"):
@@ -243,6 +255,7 @@ class ToolkitTest(unittest.TestCase):
         folder = self.stack.enter_context(tempfile.TemporaryDirectory())
         self.phone = FakePhone(folder)
         self.stack.enter_context(mock.patch.object(phone, "ADB", self.phone.adb))
+        self.stack.enter_context(mock.patch.object(phone, "KNOWN", os.path.join(folder, "known", "phone-id")))
         self.stack.enter_context(mock.patch.object(phone, "PORT", self.server(b"OKAY00040029")))
         self.stack.enter_context(mock.patch.dict(os.environ, {"FAKE": folder}))
 
@@ -303,6 +316,106 @@ class Finding(ToolkitTest):
                 phone.find()
             self.phone.connect("phone:1", "P")
             self.assertEqual("phone:1", phone.find())
+
+    WIFI = "._adb-tls-connect._tcp"
+
+    def drop(self, *seen, still=()):
+        """The connections are lost, except `still`. These names are on the Wi-Fi."""
+        self.phone.write("devices", "".join(f"{serial}\tdevice\n" for serial in still))
+        self.phone.write("log", "")
+        self.phone.write("seen", "".join(
+            (name if "\t" in name else f"{name}\t_adb-tls-connect._tcp") + "\t192.0.2.7:41001\n" for name in seen))
+
+    def tried(self):
+        return re.findall("^connect (.*)", self.phone.log(), re.M)
+
+    def stuck(self, *words):
+        """These never answer. Each wait costs what it would for real, on a made-up clock."""
+        real, clock = subprocess.run, [time.monotonic()]
+
+        def run(command, **more):
+            if any(command[1:1 + len(word)] == word for word in words):
+                self.phone.write("log", self.phone.log() + " ".join(command[1:4]) + "\n")
+                clock[0] += more["timeout"]
+                raise subprocess.TimeoutExpired(command, more["timeout"])
+            return real(command, **more)
+        self.stack.enter_context(mock.patch.object(phone.subprocess, "run", run))
+        self.stack.enter_context(mock.patch.object(phone.time, "monotonic", lambda: clock[0]))
+
+    def test_a_phone_that_dropped_off_is_connected_again(self):
+        self.phone.connect("192.0.2.7:41001", "PHONE1")
+        self.phone.connect("192.0.2.8:41002", "WATCH1", kind="watch")
+        self.assertEqual("192.0.2.7:41001", phone.find())
+        self.assertEqual([], self.tried())  # Not while it is there.
+        self.assertEqual(0o600, os.stat(phone.KNOWN).st_mode & 0o777)
+        self.phone.connect("adb-PHONE1-abc123" + self.WIFI, "PHONE1")
+        self.drop("adb-WATCH1-abc123", "adb-PHONE12-abc123", "adb-PHONE1-def456\t_adb-tls-pairing._tcp",
+                  "adb-PHONE1-abc123")
+        self.assertEqual("adb-PHONE1-abc123" + self.WIFI, phone.find())
+        self.assertEqual(["adb-PHONE1-abc123" + self.WIFI], self.tried())
+
+    def test_a_name_that_adb_lists_with_a_last_dot_is_found(self):
+        name = "adb-PHONE1-abc123" + self.WIFI
+        self.phone.connect(name + ".", "PHONE1")
+        phone.find()
+        self.phone.write(f"{name}.alias", name + ".")
+        self.drop("adb-PHONE1-abc123\t_adb-tls-connect._tcp.")
+        self.assertEqual(name + ".", phone.find())
+
+    def test_a_stuck_old_connection_is_not_asked_twice_when_the_phone_is_back(self):
+        old, new = "adb-PHONE1-old111" + self.WIFI, "adb-PHONE1-new222" + self.WIFI
+        self.phone.connect(old, "PHONE1")
+        phone.find()
+        self.phone.connect(new, "PHONE1")
+        self.drop("adb-PHONE1-old111", "adb-PHONE1-new222", still=[old])
+        self.stuck(["-s", old])
+        with phone.within(30):
+            self.assertEqual(new, phone.find())
+        self.assertEqual([old, new], self.tried())  # The old one is "already connected": not the end of the search.
+        self.assertEqual(1, self.phone.log().count(f"-s {old} shell"))
+
+    def test_a_connect_that_hangs_goes_on_to_the_next_name_and_keeps_the_advice(self):
+        old, new = "adb-PHONE1-old111" + self.WIFI, "adb-PHONE1-new222" + self.WIFI
+        self.phone.connect(new, "PHONE1")
+        phone.find()
+        self.drop("adb-PHONE1-old111", "adb-PHONE1-new222")
+        self.stuck(["connect", old])
+        self.assertEqual(new, phone.find())
+        self.drop("adb-PHONE1-old111")
+        with self.assertRaisesRegex(phone.PhoneError, "Wireless debugging"):
+            phone.find()
+        self.assertEqual([old], self.tried())
+
+    def test_a_phone_that_cannot_be_connected_again_says_what_to_do(self):
+        name = "adb-PHONE1-abc123"
+        self.drop(name)
+        with self.assertRaisesRegex(phone.PhoneError, "Wireless debugging"):  # Never seen before.
+            phone.find()
+        self.assertEqual([], self.tried())
+        self.phone.connect("192.0.2.7:41001", "PHONE1")
+        phone.find()
+        for seen in ((), (name,)):  # Away, then there but refusing.
+            self.drop(*seen)
+            with self.subTest(seen), self.assertRaisesRegex(phone.PhoneError, "Wireless debugging"):
+                phone.find()
+            self.assertEqual([one + self.WIFI for one in seen], self.tried())
+
+    def test_a_device_that_only_has_the_phones_name_is_let_go(self):
+        self.phone.connect("192.0.2.7:41001", "PHONE1")
+        phone.find()
+        self.phone.connect("adb-PHONE1-abc123" + self.WIFI, "OTHER", history=False)
+        self.drop("adb-PHONE1-abc123")
+        with self.assertRaisesRegex(phone.PhoneError, "Wireless debugging"):
+            phone.find()
+        self.assertIn("disconnect adb-PHONE1-abc123" + self.WIFI, self.phone.log())
+
+    def test_a_phone_that_does_not_give_its_serial_is_not_remembered(self):
+        self.phone.connect("192.0.2.7:41001", "PHONE1")
+        phone.find()
+        self.drop()
+        self.phone.connect("192.0.2.7:41001", "")
+        self.assertEqual("192.0.2.7:41001", phone.find())
+        self.assertEqual("PHONE1", phone._remembered())
 
     def test_no_phone_and_untrusted_mac_say_what_to_do(self):
         with self.assertRaisesRegex(phone.PhoneError, "Wireless debugging"):
